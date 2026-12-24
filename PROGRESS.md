@@ -1,4 +1,4 @@
-# PROGRESS — vxsandbox (`earn-virtax-vxsandbox`)
+# PROGRESS — vxsandbox (`breakneo/vxsandbox`)
 
 - **Target**: virtax (by boxd) Holiday Hackathon — Roadmap `03 Safer -> Hardening: "A sandbox around each machine's VMM"`
 - **Team**: NeoStudio (`hi@breakneo.cv`)

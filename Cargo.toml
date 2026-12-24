@@ -10,7 +10,7 @@ members = [
 version = "0.1.0"
 edition = "2021"
 license = "Apache-2.0"
-repository = "https://github.com/breakneo/earn-virtax-vxsandbox"
+repository = "https://github.com/breakneo/vxsandbox"
 rust-version = "1.78"
 
 [workspace.dependencies]

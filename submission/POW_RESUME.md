@@ -4,7 +4,7 @@
 - **Event**: virtax (by boxd) Holiday Hackathon (Roadmap `03 Safer -> Hardening: "A sandbox around each machine's VMM"`)
 - **Team**: NeoStudio (`hi@breakneo.cv`)
 - **License**: Apache-2.0 (standalone; zero PolyForm Core / GPL code copied)
-- **Code**: `[PUBLIC_REPO_URL_AFTER_PUBLISH]`
+- **Code**: `https://github.com/breakneo/vxsandbox`
 - **Demo Video**: `[YOUTUBE_UNLISTED_URL]`
 
 ## Resume / Portfolio Bullets
