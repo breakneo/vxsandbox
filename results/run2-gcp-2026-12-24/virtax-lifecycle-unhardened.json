@@ -1,0 +1,19 @@
+{
+  "mode": "unhardened",
+  "skipped": false,
+  "iterations": 2,
+  "boot_ms_samples": [
+    1519,
+    1585
+  ],
+  "boot_ms_median": 1552.0,
+  "proc_status_verified_runs": 2,
+  "wrapper_invocations": 0,
+  "ops_passed": {
+    "exec": 2,
+    "capture": 2,
+    "resize": 2,
+    "hibernate": 2,
+    "wake": 2
+  }
+}

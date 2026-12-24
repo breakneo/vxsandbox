@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # End-to-end live GCP verification script for vxsandbox on Virtax v0.1.19
 #
-# Target baseline (verified 2026-12-24 on GCP Run #1):
+# Target baseline (verified 2026-12-24 on GCP Run #1 & Run #2):
 #   - GCP n2-standard-4 (us-east4-a), --enable-nested-virtualization, --can-ip-forward
 #   - OS: ubuntu-2604-lts-amd64 (kernel 7.0.0-1022-gcp x86_64, Landlock ABI v8, virtax_host ABI=2)
 #
@@ -13,7 +13,7 @@
 #        - `vx disk from-image --name ... <image>` + `vx disk wait`
 #        - `vx network create --name ...`
 #        - `vx machine create <disk_id> --cpus 1 --memory 512M --most-cpus 2 --most-memory 1G
-#             --net eth0=<net_id> --command /bin/sleep --command 600 --wait --json`
+#             --net eth0=<net_id> --command /bin/sh --command -c --command "sleep 600" --wait --json`
 #   4. Handles virtax-worker.service `KillMode=process`:
 #        - Explicitly drains/terminates stale spare `virtax-vmm` processes on mode switchover
 #        - HARD-ASSERTS `/proc/<vmm_pid>/status` shows `NoNewPrivs: 1`, `Seccomp: 2`, and
@@ -65,13 +65,16 @@ monotonic_ms() {
 
 json_field() {
   local field="$1"
-  python3 - "${field}" <<'PY'
+  python3 -c '
 import json, sys
 field = sys.argv[1]
 raw = sys.stdin.read().strip()
 if not raw:
     print("")
     sys.exit(0)
+idx = raw.find("{")
+if idx > 0:
+    raw = raw[idx:]
 try:
     d = json.loads(raw)
 except Exception:
@@ -88,7 +91,7 @@ if isinstance(d, dict):
     print(val if val is not None else "")
 else:
     print("")
-PY
+' "${field}"
 }
 
 # Normalize VIRTAX_API (vx 0.1.19 requires bare host/IP with NO scheme or :port) and verify auth.
@@ -98,7 +101,7 @@ prepare_vx_env() {
   fi
 
   if [ -n "${VIRTAX_API:-}" ]; then
-    # Strip accidental scheme or :port suffix (e.g. https://10.150.0.3:7400 -> 10.150.0.3)
+    # Strip accidental scheme or :port suffix (e.g. https://10.0.0.10:7400 -> 10.0.0.10)
     local cleaned="${VIRTAX_API}"
     cleaned="${cleaned#http://}"
     cleaned="${cleaned#https://}"
@@ -154,16 +157,34 @@ verify_0750_and_strict_proc_status() {
   tmp_dir="$(mktemp -d /tmp/vxsb-0750-check.XXXXXX)"
   chmod 0750 "${tmp_dir}"
 
-  local cat_bin=""
-  if [ -x /bin/cat ]; then
-    cat_bin="/bin/cat"
-  elif [ -x /usr/bin/cat ]; then
-    cat_bin="/usr/bin/cat"
+  # Ubuntu 26.04 rust-coreutils multicall rejects execveat(AT_EMPTY_PATH) argv[0] mismatch ('4').
+  # Prefer GNU cat (/usr/bin/gnucat) or compile a minimal standalone C reader.
+  if [ -x /usr/bin/gnucat ]; then
+    cp /usr/bin/gnucat "${tmp_dir}/status-cat"
   else
-    rm -rf "${tmp_dir}"
-    die "could not locate cat binary for 0750 /proc/self/status check"
+    command -v gcc >/dev/null 2>&1 || {
+      rm -rf "${tmp_dir}"
+      die "neither /usr/bin/gnucat nor gcc found for 0750 /proc/self/status check"
+    }
+    cat > "${tmp_dir}/status-cat.c" <<'CEOF'
+#include <fcntl.h>
+#include <unistd.h>
+int main(int argc, char **argv) {
+  const char *path = argc > 1 ? argv[1] : "/proc/self/status";
+  int fd = open(path, O_RDONLY);
+  if (fd < 0) return 2;
+  char buf[4096];
+  ssize_t n;
+  while ((n = read(fd, buf, sizeof(buf))) > 0) {
+    if (write(1, buf, (size_t)n) < 0) return 3;
+  }
+  close(fd);
+  return 0;
+}
+CEOF
+    gcc -O2 "${tmp_dir}/status-cat.c" -o "${tmp_dir}/status-cat"
+    rm -f "${tmp_dir}/status-cat.c"
   fi
-  cp "${cat_bin}" "${tmp_dir}/status-cat"
   chmod 0755 "${tmp_dir}/status-cat"
   # Chown the 0750 dir to nobody (65534) so root WITHOUT CAP_DAC_OVERRIDE/CAP_DAC_READ_SEARCH
   # genuinely exercises the pre-drop_caps O_PATH + execveat fallback path!
@@ -453,8 +474,9 @@ run_virtax_lifecycle_suite() {
       --most-cpus 2 \
       --most-memory 1G \
       --net "eth0=${net_id}" \
-      --command /bin/sleep \
-      --command 600 \
+      --command /bin/sh \
+      --command -c \
+      --command "sleep 600" \
       --wait \
       --json 2>&1 || true)"
     t1="$(monotonic_ms)"
@@ -589,7 +611,7 @@ collect_seccomp_audit_and_diff() {
     --profile "${REPO_ROOT}/policies/virtax-vmm-lifecycle.toml" \
     --json > "${diff_out}"
 
-  if [ "${mode}" = "audit" ]; then
+  if [ "${mode}" = "audit" ] && [ "${diff_out}" != "${RESULTS_DIR}/audit-diff.json" ]; then
     cp "${diff_out}" "${RESULTS_DIR}/audit-diff.json"
   fi
   log "Saved ${log_out} ($(wc -l < "${log_out}" | tr -d ' ') lines) and ${diff_out}"

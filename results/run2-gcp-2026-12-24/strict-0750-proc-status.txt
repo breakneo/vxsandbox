@@ -1,0 +1,61 @@
+Name:	status-cat
+Umask:	0022
+State:	R (running)
+Tgid:	13368
+Ngid:	0
+Pid:	13368
+PPid:	13341
+TracerPid:	0
+Uid:	0	0	0	0
+Gid:	0	0	0	0
+FDSize:	256
+Groups:	0 
+NStgid:	13368
+NSpid:	13368
+NSpgid:	13333
+NSsid:	13333
+Kthread:	0
+VmPeak:	    6504 kB
+VmSize:	    6504 kB
+VmLck:	       0 kB
+VmPin:	       0 kB
+VmHWM:	    1956 kB
+VmRSS:	    1956 kB
+RssAnon:	     112 kB
+RssFile:	    1808 kB
+RssShmem:	      36 kB
+VmData:	     488 kB
+VmStk:	     132 kB
+VmExe:	      20 kB
+VmLib:	    1844 kB
+VmPTE:	      48 kB
+VmSwap:	       0 kB
+HugetlbPages:	       0 kB
+CoreDumping:	0
+THP_enabled:	1
+untag_mask:	0xffffffffffffffff
+Threads:	1
+SigQ:	1/58127
+SigPnd:	0000000000000000
+ShdPnd:	0000000000000000
+SigBlk:	0000000000000000
+SigIgn:	0000000000001000
+SigCgt:	0000000000000000
+CapInh:	0000000000000000
+CapPrm:	0000000000000000
+CapEff:	0000000000000000
+CapBnd:	0000000000000000
+CapAmb:	0000000000000000
+NoNewPrivs:	1
+Seccomp:	2
+Seccomp_filters:	1
+Speculation_Store_Bypass:	thread vulnerable
+SpeculationIndirectBranch:	conditional enabled
+Cpus_allowed:	f
+Cpus_allowed_list:	0-3
+Mems_allowed:	00000000,00000000,00000000,00000000,00000000,00000000,00000000,00000000,00000000,00000000,00000000,00000000,00000000,00000000,00000000,00000000,00000000,00000000,00000000,00000000,00000000,00000000,00000000,00000000,00000000,00000000,00000000,00000000,00000000,00000000,00000000,00000001
+Mems_allowed_list:	0
+voluntary_ctxt_switches:	0
+nonvoluntary_ctxt_switches:	0
+x86_Thread_features:	
+x86_Thread_features_locked:	

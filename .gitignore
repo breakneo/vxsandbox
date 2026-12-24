@@ -1,5 +1,6 @@
 /target/
 *.log
+!results/*/wrapper-invocations-*.log
 .DS_Store
 .env
 .env.*

@@ -1,124 +1,134 @@
 # vxsandbox
 
-> Defense-in-depth VMM sandboxing for [Virtax](https://virtax.dev) (`boxd-sh/virtax` v0.1.19) microVMs — five-layer kernel containment, native zero-dependency `seccomp-bpf` compilation, Landlock LSM ABI v1–v6 confinement, and an adversarial escape-probe harness.
+> Five-layer Linux VMM process jailer for [Virtax](https://virtax.dev) (`boxd-sh/virtax` v0.1.19) microVMs — namespaces, capability drop (`CAP_NET_ADMIN` only in `lifecycle`, zero caps in `strict`), Landlock LSM ABI v1–v6 (verified on ABI v8), native zero-dependency `seccomp-bpf` compilation, resource/FD hygiene, and pre-drop `O_PATH` + `execveat(AT_EMPTY_PATH)` execution for `0750` host directories.
 
-Built for the **virtax (by boxd) Holiday Hackathon**, directly targeting official Roadmap item **03 Safer -> Hardening: "A sandbox around each machine's VMM"**.
+Built for the **virtax (by boxd) Holiday Hackathon**, directly addressing Roadmap item **03 Safer -> Hardening: "A sandbox around each machine's VMM"** with zero patches to `boxd-sh/virtax`.
 
 ---
 
-## Why `vxsandbox` Exists (vs Stock `boxd-sh/virtax` v0.1.19)
+## Live GCP Real-Hardware Verification (Run #2 — 2026-12-24)
 
-| Capability | Stock `boxd-sh/virtax` v0.1.19 | With `vxsandbox` (Drop-in, Zero Patch) |
+Verified end-to-end on GCP `n2-standard-4` (`Ubuntu 26.04.1 LTS`, kernel **`7.0.0-1022-gcp x86_64`**, **`Landlock ABI v8`**, **`virtax_host ABI=2`**, `rp_filter=2`, **`virtax-vmm v0.1.19`**, `154`/`189` compiled BPF instructions, `ready_for_linux_enforcement=true`). Full curated artifacts are checked into [`results/run2-gcp-2026-12-24/`](results/run2-gcp-2026-12-24/) (Run #1 baseline in [`results/run1-gcp-2026-12-24/`](results/run1-gcp-2026-12-24/)).
+
+### 1. Live `virtax-vmm v0.1.19` Kernel Posture & E2E Lifecycle Matrix
+
+All live `virtax-vmm` PIDs (spare pool, active KVM microVMs, and fresh post-`wake` restored VMMs) were hard-asserted via `/proc/<vmm_pid>/status` after recycling stale `KillMode=process` spares (`results/run2-gcp-2026-12-24/vmm-proc-status-{unhardened,audit,lifecycle}.txt`):
+
+| Mode | `/proc/<vmm_pid>/status` | Wrapper Calls | Median Boot (`2` runs) | `exec` | `capture` | `resize` | `hibernate` | `wake` | `diff-audit` Drift |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---|
+| **Unhardened** (stock `v0.1.19`) | `NoNewPrivs: 0`, `Seccomp: 0`, `CapEff: 0x01ffffffffff` | `0` | `1,552.0 ms` (`[1519, 1585]`) | `2/2` | `2/2` | `2/2` | `2/2` | `2/2` | — |
+| **Audit** (`SECCOMP_RET_LOG`) | **`NoNewPrivs: 1`**, **`Seccomp: 2`**, **`CapEff: 0x1000`** | `6` | `1,551.5 ms` (`[1556, 1547]`) | `2/2` | `2/2` | `2/2` | `2/2` | `2/2` | **`0` events / `0` missing** |
+| **Lifecycle** (Enforced) | **`NoNewPrivs: 1`**, **`Seccomp: 2`**, **`CapEff: 0x1000`** | `6` | **`1,562.5 ms`** (`[1574, 1551]`, **`+10.5 ms`**) | `2/2` | `2/2` | `2/2` | `2/2` | `2/2` | **`0` events / `0` missing** |
+
+> `CapEff: 0000000000001000` retains only `CAP_NET_ADMIN` so `virtax-vmm` can attach root-owned host persistent TAP devices without patching `virtax-worker` (eliminated in `rfc/UPSTREAM_RFC.md` Hook 1). Under `strict`, the `0750` non-root directory self-check (`strict-0750-proc-status.txt`) verified `NoNewPrivs: 1`, `Seccomp: 2`, `CapEff: 0000000000000000`.
+
+### 2. Adversarial Escape Matrix & 5-Layer Jail Spawn Overhead
+
+| Profile | Escape Probes Blocked (Unhardened -> Hardened) | 5-Layer Spawn Overhead (`25` runs `/bin/true`) | Hardened p95 / Max | Notes |
+|---|---|---|---|---|
+| **`strict`** (`154` BPF insns) | `0/10` -> **`10/10` BLOCKED** | `543` -> `2,120 µs` (**`+1,577 µs`**) | `2,286` / `2,335 µs` | Blocks sibling VM disk, `/etc/shadow`, Virtax secrets, `/bin/sh`, TCP, UDP, `ptrace`, breakout syscalls, core dump, leaked FD |
+| **`lifecycle`** (`189` BPF insns) | `0/10` -> **`9/10` BLOCKED** | `506` -> `2,164 µs` (**`+1,658 µs`**) | `2,300` / `2,319 µs` | UDP `SOCK_DGRAM` intentionally permitted for `virtax-vmm` `tap.rs::up()` `SIOCGIFFLAGS`; TCP loopback remains blocked |
+
+---
+
+## Architecture & What Is New vs Upstream `boxd-sh/virtax`
+
+Stock `boxd-sh/virtax` v0.1.19 has zero `seccomp`, `landlock`, `unshare`, or capability-dropping code, and runs every `virtax-vmm` process as `root` (`CapEff: 0x01ffffffffff`, `LimitNOFILE=1048576`). `vxsandbox` drops in cleanly via `virtax-worker --vmm` with zero upstream patches:
+
+| Containment Layer | Stock `boxd-sh/virtax` v0.1.19 | With `vxsandbox` (Drop-in, Zero Patch) |
 |---|---|---|
-| `seccomp-bpf` syscall allowlist | None (`0` hits in repo) | Native compiled BPF (`x86_64` & `aarch64`), argument-filtered `socket()` & `prctl()`, `strict` / `lifecycle` / `audit` profiles |
-| Landlock LSM filesystem & network confinement | None (`0` hits in repo) | ABI v1–v6 graceful degradation (Ubuntu 26.04 kernel 7.0 ready): per-VM path allowlist, `IOCTL_DEV` only on `/dev/kvm` + `/dev/virtax-memory` + `/dev/net/tun`, **zero TCP connect/bind** (ABI v4+), **signal & abstract UNIX socket scoping** (ABI v6) |
-| Unprivileged namespaces | None | `UTS`, `IPC`, `Mount` (private propagation), optional `PID` / `User` / `Net` |
-| Capability drop & privilege lock | Runs as `root` with full caps | Drops bounding/effective/permitted/inheritable/ambient caps + `PR_SET_NO_NEW_PRIVS` + `PR_SET_DUMPABLE=0` |
-| Resource & FD hygiene | Inherits `RLIMIT_NOFILE=1048576` | `RLIMIT_CORE=0`, bounded `NOFILE`/`NPROC`, `close_range(3, MAX)` FD scrubber |
-| Adversarial escape verification | None | `vxsandbox-probe` 10-probe deterministic escape matrix (`unhardened` vs `hardened` JSON + Markdown) |
-| Profile drift auditing | None | `vxsandbox diff-audit` parses kernel `SECCOMP_RET_LOG` audit logs & classifies risk |
+| **Layer 1: Namespaces** | None | `UTS`, `IPC`, `Mount` (`MS_REC\|MS_PRIVATE`), opt-in `PID` (with signal-forwarding reaper), `User`, `Net` |
+| **Layer 2: Capabilities & Priv Lock** | `root` with full caps (`0x01ffffffffff`) | Drops bounding/effective/permitted/inheritable/ambient caps (`0x0` in `strict`, `CAP_NET_ADMIN` `0x1000` in `lifecycle`) + `PR_SET_NO_NEW_PRIVS=1` + `PR_SET_DUMPABLE=0` |
+| **Layer 3: Landlock LSM** | None | Runtime ABI v1–v6 graceful degradation (verified on kernel 7.0 ABI v8): per-VM path allowlist, `IOCTL_DEV` only on `/dev/kvm` + `/dev/virtax-memory` + `/dev/net/tun` + `/dev/null`, zero TCP bind/connect (ABI v4+), signal & abstract Unix socket scoping (ABI v6). Prepares `O_PATH` rulesets and pre-opens `O_PATH\|O_CLOEXEC` exec FD *before* `drop_caps()` with `execveat(AT_EMPTY_PATH)` fallback for `0750` host dirs |
+| **Layer 4: Native `seccomp-bpf`** | None | Zero-dependency classic BPF compiler (`x86_64` & `aarch64`) + offline BPF VM simulator: architecture check, argument-filtered `socket()` & `prctl()`, `TSYNC`, `strict` / `lifecycle` / `audit` (`SECCOMP_RET_LOG`) profiles + `vxsandbox diff-audit` |
+| **Layer 5: Limits & FD Hygiene** | Inherits `NOFILE=1048576` | `RLIMIT_CORE=0`, bounded `NOFILE=4096` / `NPROC=256`, `close_range(3, u32::MAX)` FD scrubber |
+| **Verification & Upstream Path** | None | `vxsandbox-probe` 10-probe adversarial escape comparator, `vxsandbox wrap-virtax-worker` systemd override generator (`[vxsandbox-wrapper]` logging), and [`rfc/UPSTREAM_RFC.md`](rfc/UPSTREAM_RFC.md) (~75 LOC upstream hooks for TAP FD passing, per-VM socket dirs, and post-`execve` `seccomp`) |
 
-**Zero-patch integration**: `virtax-worker.service` already accepts `--vmm <path>`. `vxsandbox wrap-virtax-worker` generates a ready-to-install drop-in wrapper (with `[vxsandbox-wrapper]` journald logging) + systemd override without modifying a single line of `boxd-sh/virtax`. For even deeper zero-capability & post-`execve` lock-down, see [`rfc/UPSTREAM_RFC.md`](rfc/UPSTREAM_RFC.md).
-
----
-
-## Live GCP `x86_64` Verification Baseline (Run #1 — 2026-12-24)
-
-Verified on a live GCP `n2-standard-4` (`Ubuntu 26.04.1 LTS`, kernel `7.0.0-1022-gcp x86_64`, `Landlock ABI v8`, `virtax_host ABI=2`, `rp_filter=2`, `/dev/kvm` nested VMX). Raw JSON & Markdown artifacts are checked into [`results/run1-gcp-2026-12-24/`](results/run1-gcp-2026-12-24/).
-
-| Metric | Unhardened | Hardened (`vxsandbox`) | Notes |
-|---|---|---|---|
-| Adversarial escape matrix (`strict`) | `0/10` blocked | **`10/10` BLOCKED** | All FS, `/etc/shadow`, Virtax secrets, `/bin/sh`, TCP, UDP, `ptrace`, breakout syscalls, core dump & leaked FD blocked |
-| Adversarial escape matrix (`lifecycle`) | `0/10` blocked | **`9/10` BLOCKED** | UDP `SOCK_DGRAM` intentionally allowed for `virtax-vmm` `tap.rs::up()` `SIOCGIFFLAGS`; TCP loopback stays blocked |
-| 5-layer jail spawn overhead (`strict`, 25 runs `/bin/true`) | `533 us` median | `2,112 us` median | **`+1,579 us` (`+1.58 ms`)** overhead (p95 `2,257 us`, max `2,375 us`) |
-| 5-layer jail spawn overhead (`lifecycle`, 25 runs `/bin/true`) | `564 us` median | `2,198 us` median | **`+1,634 us` (`+1.63 ms`)** overhead (p95 `2,411 us`, max `2,508 us`) |
-
-> **Honest Run #1 Engineering Note & PR #2 Hardening**: During live `virtax-worker.service` testing in Run #1, we caught three real-world findings and fixed all three in PR #2 before Run #2:
-> 1. **`O_PATH` before `drop_caps()`**: `vxsandbox` now prepares Landlock rulesets and pre-opens `O_PATH | O_CLOEXEC` descriptors *before* dropping `CAP_DAC_OVERRIDE` / `CAP_DAC_READ_SEARCH` (with an `execveat(AT_EMPTY_PATH)` fallback on `EACCES`), so `sudo vxsandbox` works cleanly even when targeting binaries inside `0750` non-root directories.
-> 2. **`KillMode=process` stale spare VMM blind spot**: `virtax-worker.service` uses `KillMode=process`, so `systemctl restart virtax-worker` leaves pre-warmed spare `virtax-vmm` PIDs alive from before wrapper installation — meaning Run #1's `0` `dmesg` seccomp lines did not yet strictly prove every new microVM ran inside `vxsandbox`. PR #2 adds wrapper journald logging, stale-spare cleanup during harness mode switchover, automated `vxsandbox diff-audit`, and a **hard `/proc/<vmm_pid>/status` assertion** (`NoNewPrivs: 1`, `Seccomp: 2`, bounded `CapEff`) that fails loudly if `Seccomp != 2`.
-> 3. **Exact `vx 0.1.19` CLI syntax**: `scripts/gcp-verify.sh` now uses bare `VIRTAX_API` host/IP, `vx disk from-image` + `vx disk wait`, `vx network create --name`, and `vx machine create <disk_id> --cpus 1 --memory 512M --most-memory 1G --command /bin/sleep --command 600 --wait` so `exec`, `capture`, `resize`, `hibernate`, and `wake` all execute against a live running microVM.
-
----
-
-## Architecture
-
-See [`docs/DESIGN.md`](docs/DESIGN.md) for the full threat model and `virtax-vmm` v0.1.19 resource audit.
+### Workspace Layout
 
 ```text
 crates/
 ├── vxsandbox-core/    # Policy TOML/JSON schema, native BPF compiler + VM simulator,
-│                      # Landlock ABI v1–v6 planner/enforcer, 5-layer sandbox, audit diff, preflight
+│                      # Landlock ABI v1-v6 planner/enforcer, 5-layer sandbox, audit diff, preflight
 ├── vxsandbox-cli/     # `vxsandbox` binary: run, check, diff-audit, benchmark, wrap-virtax-worker, policy-dump
-└── escape-harness/    # `vxsandbox-probe` binary: 10 real adversarial escape probes & unhardened-vs-hardened comparator
+└── escape-harness/    # `vxsandbox-probe` binary: 10 real adversarial escape probes & comparator
 policies/
-├── virtax-vmm-strict.toml     # Minimal zero-cap runtime profile (blocks all AF_INET TCP & UDP)
-├── virtax-vmm-lifecycle.toml  # Full Virtax boot/capture/hibernate/wake/move/resize/hotplug profile
-└── virtax-vmm-audit.toml      # SECCOMP_RET_LOG profiling profile for drift detection
-rfc/
-└── UPSTREAM_RFC.md            # Minimal upstream hooks for TAP FD-passing, per-VM sockets & post-exec seccomp
-scripts/
-└── gcp-verify.sh              # Live GCP n2-standard-4 (Ubuntu 26.04 / kernel 7.0) E2E verification harness
+├── virtax-vmm-strict.toml     # Zero-cap minimal profile (blocks all AF_INET TCP & UDP)
+├── virtax-vmm-lifecycle.toml  # Full Virtax boot/exec/capture/resize/hibernate/wake profile
+└── virtax-vmm-audit.toml      # SECCOMP_RET_LOG profiling profile for syscall drift auditing
+docs/DESIGN.md                 # Threat model & virtax-vmm v0.1.19 OS resource surface audit
+rfc/UPSTREAM_RFC.md            # Minimal upstream hooks (TAP FD passing, per-VM sockets, post-exec seccomp)
+scripts/gcp-verify.sh          # Single-host KVM E2E verification harness (Ubuntu 26.04 / kernel 7.0)
+results/run2-gcp-2026-12-24/   # Curated Run #2 verified artifacts (JSON, Markdown, /proc status, audit diffs)
 ```
 
 ---
 
-## Quick Start
+## How to Reproduce (Single KVM Host)
 
-### Build & Run Tests (macOS or Linux)
+### Prerequisites
+- **Offline tests & BPF simulator**: macOS or Linux with Rust `>= 1.78`.
+- **Live single-host KVM E2E (`scripts/gcp-verify.sh`)**:
+  - Linux `x86_64` or `aarch64` host with `/dev/kvm` (nested KVM tested on GCP `n2-standard-4`, Ubuntu `26.04.1 LTS`, kernel `7.0.0-1022-gcp`, Landlock ABI `v8`).
+  - `virtax` `v0.1.19` installed (`virtax-worker.service`, `/usr/local/bin/virtax-vmm`, `virtax_host` kernel module `abi=2`), `vx` CLI authenticated (`VIRTAX_API` set to bare host/IP with no scheme or `:7400` port).
+  - `net.ipv4.conf.all.rp_filter = 2` (applied automatically by `scripts/gcp-verify.sh`), `python3`, and `/usr/bin/gnucat` or `gcc` (for the `0750` `execveat` self-check).
+
+### 1. Build, Lint & Run Unit Tests (macOS or Linux)
 ```bash
-cargo test --workspace
+cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
 ```
 
-### Preflight Kernel Check & Policy Compilation
-```bash
-cargo run -p vxsandbox-cli -- check --policy policies/virtax-vmm-lifecycle.toml --json
-```
-
-### Run the 10-Probe Adversarial Escape Comparison (Linux)
+### 2. Local CLI Preflight, Escape Probes, Benchmark & Wrapper Generation (Linux)
 ```bash
 cargo build --workspace --release
+
+# Kernel preflight & BPF compilation check
+./target/release/vxsandbox check --policy policies/virtax-vmm-lifecycle.toml --json
+
+# 10-probe adversarial escape matrix (unhardened vs hardened)
 ./target/release/vxsandbox-probe compare \
   --vxsandbox ./target/release/vxsandbox \
   --policy policies/virtax-vmm-strict.toml \
   --profile strict \
   --json-out results/escape-strict.json \
   --md-out results/escape-strict.md
-```
 
-### Benchmark Jail Overhead (Linux)
-```bash
+# 5-layer jail spawn overhead benchmark (25 runs)
 ./target/release/vxsandbox benchmark \
   --runs 25 \
-  --profile strict \
-  --policy policies/virtax-vmm-strict.toml -- /bin/true
-```
+  --profile lifecycle \
+  --policy policies/virtax-vmm-lifecycle.toml \
+  --json -- /bin/true
 
-### Generate Drop-In `virtax-worker` Wrapper & Systemd Override
-```bash
+# Generate drop-in virtax-worker.service wrapper & systemd override
 ./target/release/vxsandbox wrap-virtax-worker \
   --vmm-bin /usr/local/bin/virtax-vmm \
   --profile lifecycle \
   --output-dir ./virtax-wrapper
-```
 
-### Audit Syscall Drift from Kernel `SECCOMP_RET_LOG` Output
-```bash
-dmesg | grep -i seccomp > /tmp/vmm-audit.log
+# Audit SECCOMP_RET_LOG drift against a policy profile
 ./target/release/vxsandbox diff-audit \
   --audit-log /tmp/vmm-audit.log \
-  --profile policies/virtax-vmm-strict.toml
+  --profile policies/virtax-vmm-lifecycle.toml \
+  --json
 ```
 
-### Live GCP `n2-standard-4` (Ubuntu 26.04 / Kernel 7.0) Verification
+### 3. Full Live KVM E2E Suite (`unhardened` -> `audit` -> `lifecycle`)
 ```bash
 sudo ./scripts/gcp-verify.sh
 ```
 
+> **4 Harness Fixes Discovered & Patched During Run #2** (`vxsandbox` core had zero bugs; see `results/run2-gcp-2026-12-24/gcp-verify-harness-fixes.patch`):
+> 1. `json_field()` switched from heredoc (`<<'PY'`, which overwrote piped stdin) to `python3 -c '...' "${field}"` and strips any `vx` spinner prefix before the first `{`.
+> 2. `0750` `status-cat` check avoids Ubuntu 26.04 `rust-coreutils` multicall rejecting `execveat(AT_EMPTY_PATH)` argv[0] (`'4'`) by preferring `/usr/bin/gnucat` or compiling a 15-line C reader (`gcc -O2`).
+> 3. BusyBox microVM startup uses `--command /bin/sh --command -c --command "sleep 600"` instead of `--command /bin/sleep --command 600`.
+> 4. `collect_seccomp_audit_and_diff()` guards `cp` so `audit-diff.json` is not copied onto itself when `mode=audit`.
+
 ---
 
-## License
+## License & Contact
 
-**Apache-2.0** (see [`LICENSE`](LICENSE)).
-
-All code in this repository is standalone Apache-2.0. Upstream integration uses public `virtax-worker` CLI flags (`--vmm`, `--orders`, `--storage`, `--assets`) and standard Linux kernel UAPI constants; no PolyForm-licensed or GPL-licensed source code from `boxd-sh/virtax` is copied into this repository.
+- **License**: **Apache-2.0** (see [`LICENSE`](LICENSE)). All code in this repository is standalone Apache-2.0. Integration uses only public `virtax-worker` CLI flags (`--vmm`, `--orders`, `--storage`, `--assets`) and Linux kernel UAPI constants; no PolyForm Core or GPL source code from `boxd-sh/virtax` is copied into this repository.
+- **Team / Contact**: NeoStudio — `hi@breakneo.cv`

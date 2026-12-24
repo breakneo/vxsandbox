@@ -45,15 +45,15 @@ jobs:
             --profile strict \
             --json-out results/ci-escape-strict.json \
             --md-out results/ci-escape-strict.md
-          python3 -c '
+          python3 - <<'PY'
           import json, sys
           r = json.load(open("results/ci-escape-strict.json"))
-          print(f"Unhardened blocked: {r[\"unhardened_blocked\"]}/{r[\"total_probes\"]}")
-          print(f"Hardened blocked:   {r[\"hardened_blocked\"]}/{r[\"total_probes\"]}")
+          print(f"Unhardened blocked: {r['unhardened_blocked']}/{r['total_probes']}")
+          print(f"Hardened blocked:   {r['hardened_blocked']}/{r['total_probes']}")
           if r["hardened_blocked"] < r["total_probes"]:
               print("ERROR: Not all probes were blocked under strict profile!", file=sys.stderr)
               sys.exit(1)
-          '
+          PY
 
       - name: Benchmark jail overhead
         run: |

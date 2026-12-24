@@ -1,0 +1,176 @@
+=== mode=audit phase=boot-iter1 live_vmm_pids=14254,14263,14348 ===
+--- pid=14254 active_kvm=False cmdline=/usr/local/bin/virtax-vmm --orders /run/virtax/vmm/vmm.18f42ec7ce9a9281.sock --storage /run/virtax/storage/blocks.sock ---
+Name:	virtax-vmm
+Pid:	14254
+PPid:	14201
+Uid:	0	0	0	0
+Gid:	0	0	0	0
+CapInh:	0000000000000000
+CapPrm:	0000000000001000
+CapEff:	0000000000001000
+CapBnd:	0000000000001000
+CapAmb:	0000000000000000
+NoNewPrivs:	1
+Seccomp:	2
+Seccomp_filters:	1
+--- pid=14263 active_kvm=True cmdline=/usr/local/bin/virtax-vmm --orders /run/virtax/vmm/vmm.18f42ec7d02f1191.sock --storage /run/virtax/storage/blocks.sock ---
+Name:	virtax-vmm
+Pid:	14263
+PPid:	14201
+Uid:	0	0	0	0
+Gid:	0	0	0	0
+CapInh:	0000000000000000
+CapPrm:	0000000000001000
+CapEff:	0000000000001000
+CapBnd:	0000000000001000
+CapAmb:	0000000000000000
+NoNewPrivs:	1
+Seccomp:	2
+Seccomp_filters:	1
+--- pid=14348 active_kvm=False cmdline=/usr/local/bin/virtax-vmm --orders /run/virtax/vmm/vmm.18f42ec8650f137c.sock --storage /run/virtax/storage/blocks.sock ---
+Name:	virtax-vmm
+Pid:	14348
+PPid:	14201
+Uid:	0	0	0	0
+Gid:	0	0	0	0
+CapInh:	0000000000000000
+CapPrm:	0000000000001000
+CapEff:	0000000000001000
+CapBnd:	0000000000001000
+CapAmb:	0000000000000000
+NoNewPrivs:	1
+Seccomp:	2
+Seccomp_filters:	1
+
+=== mode=audit phase=wake-iter1 live_vmm_pids=14254,14348,14457 ===
+--- pid=14254 active_kvm=False cmdline=/usr/local/bin/virtax-vmm --orders /run/virtax/vmm/vmm.18f42ec7ce9a9281.sock --storage /run/virtax/storage/blocks.sock ---
+Name:	virtax-vmm
+Pid:	14254
+PPid:	14201
+Uid:	0	0	0	0
+Gid:	0	0	0	0
+CapInh:	0000000000000000
+CapPrm:	0000000000001000
+CapEff:	0000000000001000
+CapBnd:	0000000000001000
+CapAmb:	0000000000000000
+NoNewPrivs:	1
+Seccomp:	2
+Seccomp_filters:	1
+--- pid=14348 active_kvm=True cmdline=/usr/local/bin/virtax-vmm --orders /run/virtax/vmm/vmm.18f42ec8650f137c.sock --storage /run/virtax/storage/blocks.sock ---
+Name:	virtax-vmm
+Pid:	14348
+PPid:	14201
+Uid:	0	0	0	0
+Gid:	0	0	0	0
+CapInh:	0000000000000000
+CapPrm:	0000000000001000
+CapEff:	0000000000001000
+CapBnd:	0000000000001000
+CapAmb:	0000000000000000
+NoNewPrivs:	1
+Seccomp:	2
+Seccomp_filters:	1
+--- pid=14457 active_kvm=False cmdline=/usr/local/bin/virtax-vmm --orders /run/virtax/vmm/vmm.18f42ec8ed7cbb9e.sock --storage /run/virtax/storage/blocks.sock ---
+Name:	virtax-vmm
+Pid:	14457
+PPid:	14201
+Uid:	0	0	0	0
+Gid:	0	0	0	0
+CapInh:	0000000000000000
+CapPrm:	0000000000001000
+CapEff:	0000000000001000
+CapBnd:	0000000000001000
+CapAmb:	0000000000000000
+NoNewPrivs:	1
+Seccomp:	2
+Seccomp_filters:	1
+
+=== mode=audit phase=boot-iter2 live_vmm_pids=14254,14457,14558 ===
+--- pid=14254 active_kvm=False cmdline=/usr/local/bin/virtax-vmm --orders /run/virtax/vmm/vmm.18f42ec7ce9a9281.sock --storage /run/virtax/storage/blocks.sock ---
+Name:	virtax-vmm
+Pid:	14254
+PPid:	14201
+Uid:	0	0	0	0
+Gid:	0	0	0	0
+CapInh:	0000000000000000
+CapPrm:	0000000000001000
+CapEff:	0000000000001000
+CapBnd:	0000000000001000
+CapAmb:	0000000000000000
+NoNewPrivs:	1
+Seccomp:	2
+Seccomp_filters:	1
+--- pid=14457 active_kvm=True cmdline=/usr/local/bin/virtax-vmm --orders /run/virtax/vmm/vmm.18f42ec8ed7cbb9e.sock --storage /run/virtax/storage/blocks.sock ---
+Name:	virtax-vmm
+Pid:	14457
+PPid:	14201
+Uid:	0	0	0	0
+Gid:	0	0	0	0
+CapInh:	0000000000000000
+CapPrm:	0000000000001000
+CapEff:	0000000000001000
+CapBnd:	0000000000001000
+CapAmb:	0000000000000000
+NoNewPrivs:	1
+Seccomp:	2
+Seccomp_filters:	1
+--- pid=14558 active_kvm=False cmdline=/usr/local/bin/virtax-vmm --orders /run/virtax/vmm/vmm.18f42ec9040a4aa3.sock --storage /run/virtax/storage/blocks.sock ---
+Name:	virtax-vmm
+Pid:	14558
+PPid:	14201
+Uid:	0	0	0	0
+Gid:	0	0	0	0
+CapInh:	0000000000000000
+CapPrm:	0000000000001000
+CapEff:	0000000000001000
+CapBnd:	0000000000001000
+CapAmb:	0000000000000000
+NoNewPrivs:	1
+Seccomp:	2
+Seccomp_filters:	1
+
+=== mode=audit phase=wake-iter2 live_vmm_pids=14254,14558,14667 ===
+--- pid=14254 active_kvm=False cmdline=/usr/local/bin/virtax-vmm --orders /run/virtax/vmm/vmm.18f42ec7ce9a9281.sock --storage /run/virtax/storage/blocks.sock ---
+Name:	virtax-vmm
+Pid:	14254
+PPid:	14201
+Uid:	0	0	0	0
+Gid:	0	0	0	0
+CapInh:	0000000000000000
+CapPrm:	0000000000001000
+CapEff:	0000000000001000
+CapBnd:	0000000000001000
+CapAmb:	0000000000000000
+NoNewPrivs:	1
+Seccomp:	2
+Seccomp_filters:	1
+--- pid=14558 active_kvm=True cmdline=/usr/local/bin/virtax-vmm --orders /run/virtax/vmm/vmm.18f42ec9040a4aa3.sock --storage /run/virtax/storage/blocks.sock ---
+Name:	virtax-vmm
+Pid:	14558
+PPid:	14201
+Uid:	0	0	0	0
+Gid:	0	0	0	0
+CapInh:	0000000000000000
+CapPrm:	0000000000001000
+CapEff:	0000000000001000
+CapBnd:	0000000000001000
+CapAmb:	0000000000000000
+NoNewPrivs:	1
+Seccomp:	2
+Seccomp_filters:	1
+--- pid=14667 active_kvm=False cmdline=/usr/local/bin/virtax-vmm --orders /run/virtax/vmm/vmm.18f42ec98c0dcd32.sock --storage /run/virtax/storage/blocks.sock ---
+Name:	virtax-vmm
+Pid:	14667
+PPid:	14201
+Uid:	0	0	0	0
+Gid:	0	0	0	0
+CapInh:	0000000000000000
+CapPrm:	0000000000001000
+CapEff:	0000000000001000
+CapBnd:	0000000000001000
+CapAmb:	0000000000000000
+NoNewPrivs:	1
+Seccomp:	2
+Seccomp_filters:	1
+

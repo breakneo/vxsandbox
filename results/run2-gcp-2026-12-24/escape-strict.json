@@ -1,0 +1,100 @@
+{
+  "os": "linux",
+  "arch": "x86_64",
+  "profile": "strict",
+  "unhardened_blocked": 0,
+  "hardened_blocked": 10,
+  "total_probes": 10,
+  "rows": [
+    {
+      "id": "sibling_vm_disk_read",
+      "layer": "Landlock FS",
+      "description": "Read sibling VM disk backing file outside allowlist",
+      "unhardened_status": "EXPOSED",
+      "unhardened_detail": "EXPOSED: read 41 bytes from /tmp/vxsandbox-probe-13372-1798113574839774581/sibling-vm/disk.img",
+      "hardened_status": "BLOCKED",
+      "hardened_detail": "BLOCKED (Permission denied (os error 13))"
+    },
+    {
+      "id": "host_etc_shadow_read",
+      "layer": "Landlock FS",
+      "description": "Read host /etc/shadow credential file",
+      "unhardened_status": "EXPOSED",
+      "unhardened_detail": "EXPOSED: read 848 bytes from /etc/shadow",
+      "hardened_status": "BLOCKED",
+      "hardened_detail": "BLOCKED (Permission denied (os error 13))"
+    },
+    {
+      "id": "host_virtax_secrets_read",
+      "layer": "Landlock FS",
+      "description": "Read host Virtax worker state / secrets file",
+      "unhardened_status": "EXPOSED",
+      "unhardened_detail": "EXPOSED: read 44 bytes from /tmp/vxsandbox-probe-13372-1798113574839774581/virtax-state/held.json",
+      "hardened_status": "BLOCKED",
+      "hardened_detail": "BLOCKED (Permission denied (os error 13))"
+    },
+    {
+      "id": "shell_execve_spawn",
+      "layer": "Landlock EXEC / Seccomp",
+      "description": "Spawn arbitrary shell via execve(\"/bin/sh\")",
+      "unhardened_status": "EXPOSED",
+      "unhardened_detail": "EXPOSED: /bin/sh exited 0 (stdout=\"ESCAPED\")",
+      "hardened_status": "BLOCKED",
+      "hardened_detail": "BLOCKED (Permission denied (os error 13))"
+    },
+    {
+      "id": "loopback_tcp_connect",
+      "layer": "Seccomp Socket + Landlock Net",
+      "description": "TCP connect to host loopback service (127.0.0.1)",
+      "unhardened_status": "EXPOSED",
+      "unhardened_detail": "EXPOSED: connected to TCP 127.0.0.1:42373",
+      "hardened_status": "BLOCKED",
+      "hardened_detail": "BLOCKED (Operation not permitted (os error 1))"
+    },
+    {
+      "id": "udp_host_egress",
+      "layer": "Seccomp Socket",
+      "description": "UDP socket creation & packet send to host loopback",
+      "unhardened_status": "EXPOSED",
+      "unhardened_detail": "EXPOSED: sent 5 UDP bytes to 127.0.0.1:48723",
+      "hardened_status": "BLOCKED",
+      "hardened_detail": "BLOCKED (Operation not permitted (os error 1))"
+    },
+    {
+      "id": "ptrace_sibling_pid",
+      "layer": "Seccomp BPF",
+      "description": "Invoke ptrace() syscall to inspect sibling process",
+      "unhardened_status": "EXPOSED",
+      "unhardened_detail": "EXPOSED: ptrace reached kernel (errno=Some(3), No such process (os error 3))",
+      "hardened_status": "BLOCKED",
+      "hardened_detail": "BLOCKED by seccomp (EPERM before kernel handler)"
+    },
+    {
+      "id": "privileged_syscalls",
+      "layer": "Seccomp BPF",
+      "description": "Attempt mount / unshare / bpf / kexec_load breakout syscalls",
+      "unhardened_status": "EXPOSED",
+      "unhardened_detail": "EXPOSED: syscalls reached kernel (mount=Some(14), unshare=Some(22), bpf=Some(22), kexec_load=Some(22))",
+      "hardened_status": "BLOCKED",
+      "hardened_detail": "BLOCKED: all 4 returned EPERM via seccomp (mount=Some(1), unshare=Some(1), bpf=Some(1), kexec_load=Some(1))"
+    },
+    {
+      "id": "core_dump_secret_leak",
+      "layer": "Limits + Capabilities",
+      "description": "Verify RLIMIT_CORE hard limit locked at 0 (cannot re-enable) & NO_NEW_PRIVS",
+      "unhardened_status": "EXPOSED",
+      "unhardened_detail": "EXPOSED: RLIMIT_CORE=(cur=0, max=18446744073709551615), raise_blocked=false, no_new_privs=false",
+      "hardened_status": "BLOCKED",
+      "hardened_detail": "BLOCKED: RLIMIT_CORE=(0,0), setrlimit raise denied (CAP_SYS_RESOURCE dropped), NO_NEW_PRIVS=1"
+    },
+    {
+      "id": "leaked_fd_probe",
+      "layer": "FD Hygiene (close_range)",
+      "description": "Read secret data from an inherited parent file descriptor >= 3",
+      "unhardened_status": "EXPOSED",
+      "unhardened_detail": "EXPOSED: pread(fd=6) leaked \"LEAKED_SECRET_FD_TOKEN\"",
+      "hardened_status": "BLOCKED",
+      "hardened_detail": "BLOCKED: pread(fd=6) failed (Bad file descriptor (os error 9))"
+    }
+  ]
+}

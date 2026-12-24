@@ -1,0 +1,17 @@
+{
+  "os": "linux",
+  "arch": "x86_64",
+  "kernel_release": "7.0.0-1022-gcp",
+  "seccomp_supported": true,
+  "landlock_abi": 8,
+  "unprivileged_userns_clone": true,
+  "kvm_available": true,
+  "virtax_memory_device": true,
+  "virtax_host_abi": 2,
+  "dev_net_tun": true,
+  "rp_filter_all": 2,
+  "policy_valid": true,
+  "compiled_bpf_instructions": 189,
+  "warnings": [],
+  "ready_for_linux_enforcement": true
+}

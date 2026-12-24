@@ -1,0 +1,87 @@
+--- scripts/gcp-verify.sh	2026-12-24 11:36:49.145050267 +0000
++++ scripts/gcp-verify-final.sh	2026-12-24 11:57:34.414209210 +0000
+@@ -65,13 +65,16 @@
+ 
+ json_field() {
+   local field="$1"
+-  python3 - "${field}" <<'PY'
++  python3 -c '
+ import json, sys
+ field = sys.argv[1]
+ raw = sys.stdin.read().strip()
+ if not raw:
+     print("")
+     sys.exit(0)
++idx = raw.find("{")
++if idx > 0:
++    raw = raw[idx:]
+ try:
+     d = json.loads(raw)
+ except Exception:
+@@ -88,7 +91,7 @@
+     print(val if val is not None else "")
+ else:
+     print("")
+-PY
++' "${field}"
+ }
+ 
+ # Normalize VIRTAX_API (vx 0.1.19 requires bare host/IP with NO scheme or :port) and verify auth.
+@@ -154,16 +157,28 @@
+   tmp_dir="$(mktemp -d /tmp/vxsb-0750-check.XXXXXX)"
+   chmod 0750 "${tmp_dir}"
+ 
+-  local cat_bin=""
+-  if [ -x /bin/cat ]; then
+-    cat_bin="/bin/cat"
+-  elif [ -x /usr/bin/cat ]; then
+-    cat_bin="/usr/bin/cat"
++  if [ -x /usr/bin/gnucat ]; then
++    cp /usr/bin/gnucat "${tmp_dir}/status-cat"
+   else
+-    rm -rf "${tmp_dir}"
+-    die "could not locate cat binary for 0750 /proc/self/status check"
++    cat > "${tmp_dir}/status-cat.c" <<'CEOF'
++#include <fcntl.h>
++#include <unistd.h>
++int main(int argc, char **argv) {
++  const char *path = argc > 1 ? argv[1] : "/proc/self/status";
++  int fd = open(path, O_RDONLY);
++  if (fd < 0) return 2;
++  char buf[4096];
++  ssize_t n;
++  while ((n = read(fd, buf, sizeof(buf))) > 0) {
++    if (write(1, buf, (size_t)n) < 0) return 3;
++  }
++  close(fd);
++  return 0;
++}
++CEOF
++    gcc -O2 "${tmp_dir}/status-cat.c" -o "${tmp_dir}/status-cat"
++    rm -f "${tmp_dir}/status-cat.c"
+   fi
+-  cp "${cat_bin}" "${tmp_dir}/status-cat"
+   chmod 0755 "${tmp_dir}/status-cat"
+   # Chown the 0750 dir to nobody (65534) so root WITHOUT CAP_DAC_OVERRIDE/CAP_DAC_READ_SEARCH
+   # genuinely exercises the pre-drop_caps O_PATH + execveat fallback path!
+@@ -453,8 +468,9 @@
+       --most-cpus 2 \
+       --most-memory 1G \
+       --net "eth0=${net_id}" \
+-      --command /bin/sleep \
+-      --command 600 \
++      --command /bin/sh \
++      --command -c \
++      --command "sleep 600" \
+       --wait \
+       --json 2>&1 || true)"
+     t1="$(monotonic_ms)"
+@@ -589,7 +605,7 @@
+     --profile "${REPO_ROOT}/policies/virtax-vmm-lifecycle.toml" \
+     --json > "${diff_out}"
+ 
+-  if [ "${mode}" = "audit" ]; then
++  if [ "${mode}" = "audit" ] && [ "${diff_out}" != "${RESULTS_DIR}/audit-diff.json" ]; then
+     cp "${diff_out}" "${RESULTS_DIR}/audit-diff.json"
+   fi
+   log "Saved ${log_out} ($(wc -l < "${log_out}" | tr -d ' ') lines) and ${diff_out}"

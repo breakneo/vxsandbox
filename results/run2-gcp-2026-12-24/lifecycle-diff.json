@@ -1,0 +1,9 @@
+{
+  "policy_name": "virtax-vmm-lifecycle",
+  "arch": "x86_64",
+  "total_events_parsed": 0,
+  "already_allowed": [],
+  "missing_low_medium_risk": [],
+  "missing_high_critical_risk": [],
+  "suggested_extra_allow": []
+}
