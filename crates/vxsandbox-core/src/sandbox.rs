@@ -62,7 +62,7 @@ fn apply_current_process_inner(
     };
     linux_impl::apply_rlimits(&policy.limits)?;
 
-    // Layer 1: Namespaces (UTS, IPC, Mount [+ optional pivot_root], optional User/Net).
+    // Layer 1: Namespaces (UTS, IPC, Mount [MS_REC|MS_PRIVATE; pivot_root_dir reserved/planned], optional User/Net).
     // Note: PID namespace requires fork() and is handled by `exec_sandboxed()`.
     let (namespaces_applied, namespaces_skipped) =
         linux_impl::apply_namespaces(&policy.namespaces)?;

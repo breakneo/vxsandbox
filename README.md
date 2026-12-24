@@ -21,6 +21,8 @@ All live `virtax-vmm` PIDs (spare pool, active KVM microVMs, and fresh post-`wak
 | **Lifecycle** (Enforced) | **`NoNewPrivs: 1`**, **`Seccomp: 2`**, **`CapEff: 0x1000`** | `6` | **`1,562.5 ms`** (`[1574, 1551]`, **`+10.5 ms`**) | `2/2` | `2/2` | `2/2` | `2/2` | `2/2` | **`0` events / `0` missing** |
 
 > `CapEff: 0000000000001000` retains only `CAP_NET_ADMIN` so `virtax-vmm` can attach root-owned host persistent TAP devices without patching `virtax-worker` (eliminated in `rfc/UPSTREAM_RFC.md` Hook 1). Under `strict`, the `0750` non-root directory self-check (`strict-0750-proc-status.txt`) verified `NoNewPrivs: 1`, `Seccomp: 2`, `CapEff: 0000000000000000`.
+>
+> **Audit log coverage caveat**: On the Run #2 GCP host, `audit_enabled=0`, journald audit collection was disabled, `kauditd` suppressed 158 printk callbacks, and no `SECCOMP_RET_LOG` canary probe was triggered; `lifecycle` uses `SECCOMP_RET_ERRNO` (non-logging by default), so `0` parsed events should be read alongside the `2/2` live lifecycle pass rather than as a complete kernel audit trace.
 
 ### 2. Adversarial Escape Matrix & 5-Layer Jail Spawn Overhead
 
@@ -37,7 +39,7 @@ Stock `boxd-sh/virtax` v0.1.19 has zero `seccomp`, `landlock`, `unshare`, or cap
 
 | Containment Layer | Stock `boxd-sh/virtax` v0.1.19 | With `vxsandbox` (Drop-in, Zero Patch) |
 |---|---|---|
-| **Layer 1: Namespaces** | None | `UTS`, `IPC`, `Mount` (`MS_REC\|MS_PRIVATE`), opt-in `PID` (with signal-forwarding reaper), `User`, `Net` |
+| **Layer 1: Namespaces** | None | `UTS`, `IPC`, `Mount` (`MS_REC\|MS_PRIVATE`), opt-in `PID` (with exit-status `waitpid` reaper; parent signal forwarding planned, relies on `SO_PEERCRED` `SIGTERM` to PID 1), `User`, `Net` |
 | **Layer 2: Capabilities & Priv Lock** | `root` with full caps (`0x01ffffffffff`) | Drops bounding/effective/permitted/inheritable/ambient caps (`0x0` in `strict`, `CAP_NET_ADMIN` `0x1000` in `lifecycle`) + `PR_SET_NO_NEW_PRIVS=1` + `PR_SET_DUMPABLE=0` |
 | **Layer 3: Landlock LSM** | None | Runtime ABI v1–v6 graceful degradation (verified on kernel 7.0 ABI v8): per-VM path allowlist, `IOCTL_DEV` only on `/dev/kvm` + `/dev/virtax-memory` + `/dev/net/tun` + `/dev/null`, zero TCP bind/connect (ABI v4+), signal & abstract Unix socket scoping (ABI v6). Prepares `O_PATH` rulesets and pre-opens `O_PATH\|O_CLOEXEC` exec FD *before* `drop_caps()` with `execveat(AT_EMPTY_PATH)` fallback for `0750` host dirs |
 | **Layer 4: Native `seccomp-bpf`** | None | Zero-dependency classic BPF compiler (`x86_64` & `aarch64`) + offline BPF VM simulator: architecture check, argument-filtered `socket()` & `prctl()`, `TSYNC`, `strict` / `lifecycle` / `audit` (`SECCOMP_RET_LOG`) profiles + `vxsandbox diff-audit` |

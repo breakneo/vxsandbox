@@ -94,13 +94,13 @@ pub struct NamespaceConfig {
     pub uts: bool,
     pub ipc: bool,
     pub mount: bool,
-    /// Isolate process tree (`CLONE_NEWPID` + supervisor fork + signal forwarding).
+    /// Isolate process tree (`CLONE_NEWPID` + exit-status `waitpid` reaper; parent signal forwarding planned).
     pub pid: bool,
     /// Unprivileged user namespace (enable for rootless mode; disable when attaching root-owned host TAPs).
     pub user: bool,
     /// Isolate network stack (`CLONE_NEWNET`); disable when VMM attaches directly to host persistent TAPs.
     pub net: bool,
-    /// Optional minimal tmpfs root directory for `pivot_root` containment (requires `mount = true`).
+    /// Reserved/planned tmpfs root directory for future `pivot_root` containment (currently unimplemented; filesystem scoping uses `MS_REC | MS_PRIVATE` + Landlock).
     pub pivot_root_dir: Option<PathBuf>,
     /// If true, failure to unshare a namespace (e.g., inside restricted CI container) logs a warning instead of aborting.
     pub best_effort: bool,

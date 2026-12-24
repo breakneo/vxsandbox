@@ -57,7 +57,7 @@ Even with full code execution inside `virtax-vmm`, the attacker must be prevente
 virtax-worker
    └─ spawns: vxsandbox run --profile lifecycle --policy ... -- /usr/local/bin/virtax-vmm ...
         ├─ Layer 5: Resource & FD containment (close_range, RLIMIT_CORE/NOFILE/NPROC)
-        ├─ Layer 1: Namespaces (UTS, IPC, optional Mount + private root/tmpfs, optional PID w/ reaper, optional User/Net)
+        ├─ Layer 1: Namespaces (UTS, IPC, optional Mount [MS_REC|MS_PRIVATE], optional PID w/ exit-status waitpid reaper, optional User/Net)
         ├─ Layer 3 (Phase A — Prepare): Create Landlock ruleset & open O_PATH FDs (+ O_PATH|O_CLOEXEC exec_fd) BEFORE drop_caps
         ├─ Layer 2: Capability drop (PR_CAPBSET_DROP, capset -> empty or minimal CAP_NET_ADMIN, ambient clear, DUMPABLE=0, NO_NEW_PRIVS=1)
         ├─ Layer 3 (Phase B — Enforce): landlock_restrict_self (ABI v1–v6 graceful degradation on up to ABI v8 kernels) & close ruleset_fd
@@ -69,9 +69,9 @@ virtax-worker
 
 ### Layer 1: Unprivileged Namespaces & Mount Confinement
 - **UTS (`CLONE_NEWUTS`)** and **IPC (`CLONE_NEWIPC`)**: Isolates hostname and SysV IPC / POSIX mqueues with zero compatibility cost to `virtax-vmm`.
-- **Mount (`CLONE_NEWNS`)**: Marks root propagation `MS_REC | MS_PRIVATE` and optionally constructs a minimal `pivot_root` tmpfs root containing only bind-mounted required directories/devices.
+- **Mount (`CLONE_NEWNS`)**: Marks root propagation `MS_REC | MS_PRIVATE` (`pivot_root_dir` in policy is reserved/planned and currently unimplemented; filesystem scoping uses `MS_REC | MS_PRIVATE` + Landlock LSM).
 - **PID (`CLONE_NEWPID`)** (opt-in via policy): Requires `fork()` so `virtax-vmm` runs as PID 1 in its isolated PID namespace (hiding all host and sibling VMM PIDs in `/proc`).
-  - **Real `virtax-vmm` Compatibility Detail**: `virtax-worker` discovers the VMM PID using `SO_PEERCRED` on `--orders` socket and terminates it with `SIGTERM`. On Linux, `SO_PEERCRED` automatically translates the peer's PID into `virtax-worker`'s host PID namespace, and `virtax-vmm` explicitly installs signal handlers (`virtax_program::stop_on_signals()`), so PID 1 receives and handles `SIGTERM` cleanly. `vxsandbox` also forwards signals from parent to child when acting as a PID-ns supervisor.
+  - **Real `virtax-vmm` Compatibility Detail**: `virtax-worker` discovers the VMM PID using `SO_PEERCRED` on `--orders` socket and terminates it with `SIGTERM`. On Linux, `SO_PEERCRED` automatically translates the peer's PID into `virtax-worker`'s host PID namespace, and `virtax-vmm` explicitly installs signal handlers (`virtax_program::stop_on_signals()`), so PID 1 receives and handles `SIGTERM` cleanly. Currently `vxsandbox` acts as an exit-status `waitpid` reaper for the PID-ns child (parent-to-child signal forwarding is planned; shutdown relies on `SO_PEERCRED` `SIGTERM` delivered to PID 1).
 - **User (`CLONE_NEWUSER`)**: Supported for unprivileged/non-root deployments (writing `/proc/self/setgroups=deny`, `uid_map`, `gid_map`). Disabled by default when `virtax-worker` runs as root and attaches persistent TAP interfaces owned by root.
 - **Network (`CLONE_NEWNET`)**: Optional for network-less microVMs or when upstream RFC TAP FD-passing is enabled. When host TAP attachment via `/dev/net/tun` is used, Layer 3 (Landlock ABI v4 TCP deny) + Layer 4 (seccomp `socket()` domain/type filtering) still block all TCP/UDP host egress without breaking TAP visibility.
 
