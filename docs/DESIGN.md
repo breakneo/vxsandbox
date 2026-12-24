@@ -8,7 +8,8 @@ Before designing syscall filters or filesystem confinement, we audited `boxd-sh/
 
 ### 1.1 Existing Hardening Posture in `virtax` v0.1.19
 - Zero occurrences of `seccomp`, `landlock`, `unshare`, or `chroot` across the repository.
-- `virtax-worker.service` runs as `root` with `LimitNOFILE=1048576` and `LimitMEMLOCK=infinity`.
+- `virtax-worker.service` runs as `root` with `KillMode=process`, `LimitNOFILE=1048576`, and `LimitMEMLOCK=infinity`.
+  - **Operational subtlety (`KillMode=process`)**: Because `virtax-worker.service` keeps running VMMs alive across worker restarts, pre-warmed spare `virtax-vmm` processes started *before* enabling the `vxsandbox` wrapper survive `systemctl restart virtax-worker` and are reused for subsequent microVMs unless recycled. Operators and verification harnesses must verify `/proc/<vmm_pid>/status` (`NoNewPrivs: 1`, `Seccomp: 2`) on live VMM PIDs (and recycle stale spares when switching sandbox modes).
 - `virtax-worker` spawns one `virtax-vmm` process per microVM with:
   ```text
   /usr/local/bin/virtax-vmm --orders /run/virtax/vmm/<id>.sock --storage /run/virtax/storage/blocks.sock [--assets /run/virtax/assets]
@@ -55,13 +56,16 @@ Even with full code execution inside `virtax-vmm`, the attacker must be prevente
 ```text
 virtax-worker
    └─ spawns: vxsandbox run --profile lifecycle --policy ... -- /usr/local/bin/virtax-vmm ...
-        ├─ Layer 5: Resource & FD containment (close_range, RLIMIT_CORE/NOFILE/NPROC, PR_SET_DUMPABLE=0)
+        ├─ Layer 5: Resource & FD containment (close_range, RLIMIT_CORE/NOFILE/NPROC)
         ├─ Layer 1: Namespaces (UTS, IPC, optional Mount + private root/tmpfs, optional PID w/ reaper, optional User/Net)
-        ├─ Layer 2: Capability drop (PR_CAPBSET_DROP, capset -> empty or minimal CAP_NET_ADMIN, ambient clear, NO_NEW_PRIVS)
-        ├─ Layer 3: Landlock LSM (ABI v1–v6 graceful degradation: strict FS allowlist + ABI v4 TCP deny + ABI v6 IPC scope)
+        ├─ Layer 3 (Phase A — Prepare): Create Landlock ruleset & open O_PATH FDs (+ O_PATH|O_CLOEXEC exec_fd) BEFORE drop_caps
+        ├─ Layer 2: Capability drop (PR_CAPBSET_DROP, capset -> empty or minimal CAP_NET_ADMIN, ambient clear, DUMPABLE=0, NO_NEW_PRIVS=1)
+        ├─ Layer 3 (Phase B — Enforce): landlock_restrict_self (ABI v1–v6 graceful degradation on up to ABI v8 kernels) & close ruleset_fd
         ├─ Layer 4: Native seccomp-bpf allowlist (compiled classic BPF, arch check + arg-level filters + TSYNC)
-        └─ execve(/usr/local/bin/virtax-vmm, argv)   [one-way transition; filter stays active forever]
+        └─ execv(/usr/local/bin/virtax-vmm, argv) [with O_PATH execveat(AT_EMPTY_PATH) fallback on 0750-dir EACCES]
 ```
+
+> **Why Landlock `O_PATH` preparation precedes `drop_capabilities()`**: Caught on live Ubuntu 26.04 (`0750` user home directory) during GCP Run #1. Once `CAP_DAC_OVERRIDE` and `CAP_DAC_READ_SEARCH` are dropped, an `euid=0` launcher can no longer traverse a non-root `0750` parent directory to open `O_PATH` or `execv()`. Preparing the Landlock ruleset and pre-opening an `O_PATH | O_CLOEXEC` executable handle *before* `drop_capabilities()`, then calling `landlock_restrict_self()` *after* `PR_SET_NO_NEW_PRIVS = 1`, preserves full security guarantees (zero leaked FDs, zero retained caps in `strict`) while working seamlessly from `0750` paths.
 
 ### Layer 1: Unprivileged Namespaces & Mount Confinement
 - **UTS (`CLONE_NEWUTS`)** and **IPC (`CLONE_NEWIPC`)**: Isolates hostname and SysV IPC / POSIX mqueues with zero compatibility cost to `virtax-vmm`.
@@ -78,8 +82,8 @@ virtax-worker
 - Locks privilege escalation permanently with `prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0)` (also required for unprivileged `seccomp` and `landlock_restrict_self`).
 - Sets `prctl(PR_SET_DUMPABLE, 0, 0, 0, 0)` to block `ptrace` attachment from unprivileged processes and prevent `/proc/self/mem` leakage.
 
-### Layer 3: Landlock LSM (ABI v1–v6 Graceful Degradation)
-Targeted specifically for **Ubuntu 26.04 LTS (`kernel 7.0.0-1022-gcp`)** while degrading cleanly down to Linux 5.13+:
+### Layer 3: Landlock LSM (ABI v1–v6 Graceful Degradation, Verified on Kernel 7.0 ABI v8)
+Targeted specifically for **Ubuntu 26.04 LTS (`kernel 7.0.0-1022-gcp`, kernel reports Landlock ABI v8)** while degrading cleanly down to Linux 5.13+:
 
 | Landlock ABI | Min Kernel | Features Used by `vxsandbox` |
 |---|---|---|

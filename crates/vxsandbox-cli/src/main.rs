@@ -119,6 +119,9 @@ enum Commands {
         vxsandbox_bin: PathBuf,
         #[arg(long, value_enum, default_value_t = CliProfile::Lifecycle)]
         profile: CliProfile,
+        /// Optional invocation log file written by the wrapper script (set empty to disable)
+        #[arg(long, default_value = "/run/virtax/vmm/vxsandbox-wrapper.log")]
+        wrapper_log: String,
         #[arg(long, default_value = "./virtax-wrapper")]
         output_dir: PathBuf,
     },
@@ -455,6 +458,7 @@ fn cmd_wrap_virtax_worker(
     vmm_bin: &Path,
     vxsandbox_bin: &Path,
     profile: ProfileMode,
+    wrapper_log: &str,
     output_dir: &Path,
 ) -> Result<()> {
     std::fs::create_dir_all(output_dir)
@@ -469,11 +473,26 @@ fn cmd_wrap_virtax_worker(
     let wrapper_script = format!(
         "#!/usr/bin/env sh\n\
          # Drop-in wrapper for virtax-worker --vmm (Apache-2.0, zero patch to boxd-sh/virtax)\n\
+         # IMPORTANT: virtax-worker.service uses KillMode=process, so pre-warmed spare virtax-vmm\n\
+         # processes survive `systemctl restart virtax-worker`. During rollout or verification,\n\
+         # drain/stop stale spare VMMs before starting new VMs so they launch through this wrapper.\n\
          set -eu\n\
-         exec \"{}\" run --profile {} --policy \"/etc/virtax/vxsandbox-vmm.toml\" -- \"{}\" \"$@\"\n",
-        vxsandbox_bin.display(),
-        profile,
-        vmm_bin.display()
+         VXS_PROFILE=\"{profile}\"\n\
+         VXS_POLICY=\"/etc/virtax/vxsandbox-vmm.toml\"\n\
+         VXS_WRAPPER_LOG=\"${{VXS_WRAPPER_LOG:-{wrapper_log}}}\"\n\
+         VXS_TS=\"$(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || echo unknown)\"\n\
+         # Emit a journald-visible tag on stderr and append an optional invocation line.\n\
+         printf '[vxsandbox-wrapper] ts=%s pid=%s profile=%s policy=%s vmm=%s args=%s\\n' \\\n\
+           \"${{VXS_TS}}\" \"$$\" \"${{VXS_PROFILE}}\" \"${{VXS_POLICY}}\" \"{vmm}\" \"$*\" >&2\n\
+         if [ -n \"${{VXS_WRAPPER_LOG}}\" ]; then\n\
+           printf '%s pid=%s profile=%s vmm=%s\\n' \\\n\
+             \"${{VXS_TS}}\" \"$$\" \"${{VXS_PROFILE}}\" \"{vmm}\" >> \"${{VXS_WRAPPER_LOG}}\" 2>/dev/null || true\n\
+         fi\n\
+         exec \"{vxs}\" run --profile \"${{VXS_PROFILE}}\" --policy \"${{VXS_POLICY}}\" -- \"{vmm}\" \"$@\"\n",
+        profile = profile,
+        wrapper_log = wrapper_log,
+        vmm = vmm_bin.display(),
+        vxs = vxsandbox_bin.display(),
     );
     std::fs::write(&wrapper_path, wrapper_script)?;
     #[cfg(unix)]
@@ -488,6 +507,12 @@ fn cmd_wrap_virtax_worker(
 # Copy virtax-vmm.toml -> /etc/virtax/vxsandbox-vmm.toml
 # Copy vxsandbox-virtax-vmm -> /usr/local/bin/vxsandbox-virtax-vmm
 # Then run: systemctl daemon-reload && systemctl restart virtax-worker
+#
+# NOTE (KillMode=process): virtax-worker.service intentionally keeps running VMMs alive across
+# restarts. Pre-warmed spare virtax-vmm processes started BEFORE installing this override will
+# remain unhardened until recycled. To verify a live VMM is sandboxed, check:
+#   grep -E '^(Name|Pid|NoNewPrivs|Seccomp|CapEff):' /proc/<vmm_pid>/status
+# Expected: NoNewPrivs: 1, Seccomp: 2
 [Service]
 ExecStart=
 ExecStart=/usr/local/bin/virtax-worker \\
@@ -580,8 +605,15 @@ fn main() -> ExitCode {
             vmm_bin,
             vxsandbox_bin,
             profile,
+            wrapper_log,
             output_dir,
-        } => cmd_wrap_virtax_worker(&vmm_bin, &vxsandbox_bin, profile.into(), &output_dir),
+        } => cmd_wrap_virtax_worker(
+            &vmm_bin,
+            &vxsandbox_bin,
+            profile.into(),
+            &wrapper_log,
+            &output_dir,
+        ),
         Commands::PolicyDump {
             profile,
             arch,
@@ -595,5 +627,56 @@ fn main() -> ExitCode {
             eprintln!("vxsandbox error: {err:#}");
             ExitCode::FAILURE
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn wrap_virtax_worker_emits_logged_wrapper_and_killmode_guidance() {
+        let ts = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let out_dir =
+            std::env::temp_dir().join(format!("vxsb-wrap-test-{}-{ts}", std::process::id()));
+
+        cmd_wrap_virtax_worker(
+            Path::new("/usr/local/bin/virtax-vmm"),
+            Path::new("/usr/local/bin/vxsandbox"),
+            ProfileMode::Lifecycle,
+            "/run/virtax/vmm/vxsandbox-wrapper.log",
+            &out_dir,
+        )
+        .expect("generate wrapper bundle");
+
+        let wrapper = std::fs::read_to_string(out_dir.join("vxsandbox-virtax-vmm"))
+            .expect("read wrapper script");
+        assert!(wrapper.contains("[vxsandbox-wrapper]"));
+        assert!(wrapper.contains("VXS_WRAPPER_LOG"));
+        assert!(wrapper.contains("KillMode=process"));
+        assert!(wrapper.contains("exec \"/usr/local/bin/vxsandbox\" run --profile"));
+
+        let override_conf =
+            std::fs::read_to_string(out_dir.join("override.conf")).expect("read override.conf");
+        assert!(override_conf.contains("KillMode=process"));
+        assert!(override_conf.contains("Seccomp: 2"));
+        assert!(override_conf.contains("--vmm /usr/local/bin/vxsandbox-virtax-vmm"));
+
+        let policy_txt =
+            std::fs::read_to_string(out_dir.join("virtax-vmm.toml")).expect("read policy");
+        let parsed = SandboxPolicy::from_toml_str(&policy_txt).expect("valid generated policy");
+        assert_eq!(parsed.profile, ProfileMode::Lifecycle);
+
+        // Validate generated POSIX sh wrapper syntax using `sh -n`.
+        let status = Command::new("sh")
+            .arg("-n")
+            .arg(out_dir.join("vxsandbox-virtax-vmm"))
+            .status()
+            .expect("run sh -n");
+        let _ = std::fs::remove_dir_all(&out_dir);
+        assert!(status.success(), "generated wrapper failed `sh -n`");
     }
 }

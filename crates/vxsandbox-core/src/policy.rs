@@ -462,6 +462,10 @@ impl SandboxPolicy {
 
         if self.seccomp.allow_initial_exec {
             set.insert("execve".to_string());
+            // Also permit `execveat` for O_PATH fallback when target binary lives under a
+            // restricted (`0750`) parent directory after CAP_DAC_OVERRIDE/CAP_DAC_READ_SEARCH drop.
+            // Landlock still enforces ACCESS_FS_EXECUTE on both execve and execveat.
+            set.insert("execveat".to_string());
         }
 
         for extra in &self.seccomp.extra_allow_syscalls {

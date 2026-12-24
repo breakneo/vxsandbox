@@ -1,50 +1,44 @@
 # PROGRESS — vxsandbox (`earn-virtax-vxsandbox`)
 
 - **Linear**: `NEO-228` (parent `NEO-25`)
-- **Orca Item**: `#445`
+- **Orca Item**: `#445` / `#453`
 - **Owner Decision (`e7843`, 2026-12-24)**: Approved **A2: `vxsandbox` VMM 沙盒加固**
 - **Internal Freeze**: `2027-01-02 20:00 CST` (Hard deadline: `2027-01-03 06:59 CST` / `2027-01-02 23:59 CET`)
-- **GCP Probe Baseline** (verified by `bot:Trinity` 2026-12-24, zero leftover resources):
-  - `Welcome credit`: `$300.00` (expires `2027-03-02`) + monthly `$35.10`
-  - `us-east4-a`: `n2-standard-4`, `--enable-nested-virtualization`, `--can-ip-forward`, `ubuntu-2604-lts-amd64` (kernel `7.0.0-1022-gcp x86_64`)
-  - Gotchas:
+- **GCP Baseline** (verified by `bot:Trinity` 2026-12-24, zero leftover resources):
+  - `us-east4-a`: `n2-standard-4`, `--enable-nested-virtualization`, `--can-ip-forward`, `ubuntu-2604-lts-amd64` (kernel `7.0.0-1022-gcp x86_64`, `Landlock ABI v8`, `virtax_host ABI=2`)
+  - Verified Gotchas:
     1. Must set `net.ipv4.conf.all.rp_filter = 2` (default `1` blocks guest traffic)
     2. Nested N2 lacks `ipi_virt`/`apicv` (non-blocking warning)
-    3. `vx machine create` requires disk/network **IDs** (not names), `--net eth0=<net_id>`
+    3. `vx 0.1.19` CLI syntax: `VIRTAX_API` must be bare host/IP (no `:7400`), `vx disk from-image` + `vx disk wait`, `vx network create --name`, `vx machine create <disk_id> --cpus 1 --memory 512M --most-memory 1G --net eth0=<net_id> --command /bin/sleep --command 600 --wait`
+    4. `virtax-worker.service` uses `KillMode=process`, so stale pre-warmed spare `virtax-vmm` PIDs survive `systemctl restart` unless explicitly recycled during test switchover
 
 ## Stage Status
 - [x] **Phase 1**: Rules, license split, 27-repo competitive audit, GCP nested KVM probe (`abi=2`, microVM `exec`+`capture`), owner decision (`A2`)
 - [x] **PR #1 (Worker 1 — Complete 2026-12-24)**: Standalone Apache-2.0 Rust workspace (`vxsandbox-core`, `vxsandbox-cli`, `escape-harness`), real `virtax-vmm` v0.1.19 threat model & `docs/DESIGN.md`, `rfc/UPSTREAM_RFC.md`, `policies/virtax-vmm-{strict,lifecycle,audit}.toml`, `.github/workflows/ci.yml`, `scripts/gcp-verify.sh`
-- [ ] **Phase 3 (Worker 2 Next)**: Live GCP `n2-standard-4` (Ubuntu 26.04 / kernel `7.0.0-1022-gcp` x86_64) end-to-end Virtax microVM lifecycle (`create/exec/capture/hibernate/wake/resize`) + `vxsandbox` audit/lifecycle verification + boot-overhead benchmarks (via `bot:Trinity`, auto-delete VM immediately after!)
-- [ ] **Phase 4**: `bot:Oracle` UX/E2E verification + ≤3 min demo video + public GitHub repo + Trinity submission (`virtax.dev/hackathon/submit/`)
+- [x] **Phase 3 GCP Run #1 (`bot:Trinity`, 2026-12-24, `36m28s`, `~$0.13`, 0 leftovers)**: Real `x86_64` kernel `7.0.0-1022-gcp` (`Landlock ABI v8`, `virtax_host ABI=2`) verified escape matrix (`strict` `0/10 -> 10/10`, `lifecycle` `0/10 -> 9/10`), 5-layer overhead (`+1.58 ms` strict / `+1.63 ms` lifecycle), and caught 3 real bugs/blind spots (`O_PATH` after `drop_caps`, `KillMode=process` spare VMM blind spot, `vx 0.1.19` CLI flags). Verified artifacts archived under `results/run1-gcp-2026-12-24/`.
+- [x] **PR #2 (Worker 2 — Complete 2026-12-24)**: Fixed all 3 real GCP Run #1 bugs + hardened `scripts/gcp-verify.sh` with stale-spare VMM switchover cleanup, `[vxsandbox-wrapper]` journald/file invocation logging, hard `/proc/<vmm_pid>/status` assertions (`NoNewPrivs: 1`, `Seccomp: 2`, bounded `CapEff`), automated `vxsandbox diff-audit`, and exact `vx 0.1.19` CLI commands.
+- [ ] **Phase 3 GCP Run #2 (`bot:Trinity` Next)**: Run hardened `sudo ./scripts/gcp-verify.sh` on fresh `n2-standard-4` to capture live `Seccomp: 2` `/proc/<vmm_pid>/status` proof + full `exec`/`capture`/`resize`/`hibernate`/`wake` + `results/audit-diff.json`, then delete VM immediately (0 leftovers).
+- [ ] **Phase 4**: `bot:Oracle` UX/E2E verification + <=3 min demo video + public GitHub repo + Trinity submission (`virtax.dev/hackathon/submit/`)
 
-## PR #1 Verification Evidence (All Exit Code 0)
+## Live GCP `x86_64` Run #1 Verified Results (`results/run1-gcp-2026-12-24/`)
+- Host: `Ubuntu 26.04.1 LTS`, kernel `7.0.0-1022-gcp x86_64`, `Landlock ABI v8`, `virtax_host ABI=2`, `rp_filter=2`, `compiled_bpf_instructions=153` (`strict`) / `188` (`lifecycle`)
+- `cargo test --workspace` -> **11 passed, 0 failed** (`0.01s`); `cargo build --workspace --release` -> exit `0` (`22.60s`)
+- Adversarial escape matrix:
+  - `strict`: **`0/10` -> `10/10` BLOCKED** (`results/run1-gcp-2026-12-24/escape-strict.{json,md}`)
+  - `lifecycle`: **`0/10` -> `9/10` BLOCKED** (`results/run1-gcp-2026-12-24/escape-lifecycle.{json,md}`; UDP `SOCK_DGRAM` intentionally permitted for `tap.rs::up()` `SIOCGIFFLAGS`)
+- 5-layer jail spawn overhead (25 runs `/bin/true`):
+  - `strict`: median `533 us -> 2,112 us` (**`+1,579 us` / `+1.58 ms`**, p95 `2,257 us`, max `2,375 us`)
+  - `lifecycle`: median `564 us -> 2,198 us` (**`+1,634 us` / `+1.63 ms`**, p95 `2,411 us`, max `2,508 us`)
+- Honest Run #1 blind spot: `virtax-worker.service` (`KillMode=process`) retained pre-warmed spare `virtax-vmm` processes across `systemctl restart`, so Run #1's `0` `dmesg` lines did not prove the new microVMs ran inside `vxsandbox`. PR #2 closes this blind spot with hard `/proc/<vmm_pid>/status` (`Seccomp: 2`, `NoNewPrivs: 1`) assertions that fail loudly on any unhardened VMM.
 
-### 1. macOS `aarch64` (Offline Core, BPF VM Simulator, Lints & Scripts)
-- `cargo fmt --all -- --check` → exit `0`
-- `cargo clippy --workspace --all-targets -- -D warnings` → exit `0`
-- `cargo test --workspace` → exit `0` (`11 passed, 0 failed`: BPF VM simulation for `x86_64` & `aarch64`, socket arg filtering, audit mode `SECCOMP_RET_LOG`, Landlock ABI v1–v6 degradation, TOML roundtrip, dangerous-path rejection, kernel audit log diffing)
-- `docker run --rm -v "$PWD:/mnt:ro" koalaman/shellcheck:stable /mnt/scripts/gcp-verify.sh` → exit `0`
-
-### 2. Real Linux Kernel `7.0.14-linuxkit` (`aarch64`, Privileged Docker Container)
-- `cargo fmt --all -- --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace && cargo build --workspace --release` → exit `0` (`11/11` unit tests passed)
-- `vxsandbox check --policy policies/virtax-vmm-strict.toml --json` → exit `0` (`seccomp_supported=true`, `landlock_abi=8`, `compiled_bpf_instructions=140`, `ready_for_linux_enforcement=true`)
-- `vxsandbox-probe compare --profile strict` → exit `0`:
-  - **Unhardened**: `0/10` blocked (`10/10` EXPOSED)
-  - **Hardened (`vxsandbox` strict)**: **`10/10` BLOCKED** (sibling VM disk, `/etc/shadow`, Virtax secrets, `/bin/sh` execve, loopback TCP, UDP egress, `ptrace`, `mount`/`unshare`/`bpf`/`kexec_load`, core dump lock + `NO_NEW_PRIVS`, leaked FD scrub)
-- `vxsandbox-probe compare --profile lifecycle` → exit `0`:
-  - **Unhardened**: `0/10` blocked → **Hardened (`vxsandbox` lifecycle)**: **`9/10` BLOCKED** (UDP DGRAM intentionally permitted for `virtax-vmm` `tap.rs::up()` `SIOCGIFFLAGS`; TCP loopback stays blocked; RFC Hook 1 removes even UDP DGRAM)
-- `vxsandbox benchmark --runs 25 --profile strict -- /bin/true` → exit `0`:
-  - Unhardened median `144 us` (p95 `157 us`, max `164 us`)
-  - Hardened median `853 us` (p95 `934 us`, max `950 us`)
-  - **Median 5-layer jail overhead: `+709 us` (`0.71 ms`)**
-
-## Handoff to Worker 2 (Phase 3 — Live GCP `n2-standard-4`)
-1. Have `bot:Trinity` spin up a short-lived `n2-standard-4` (`us-east4-a`, `--enable-nested-virtualization`, `--can-ip-forward`, `ubuntu-2604-lts-amd64`), install Virtax v0.1.19 + Rust toolchain, copy this repo, and run:
-   ```bash
-   sudo ./scripts/gcp-verify.sh
-   ```
-2. **Watchpoints for live `virtax-vmm` x86_64 testing**:
-   - First run a quick VM lifecycle under `policies/virtax-vmm-audit.toml` (`SECCOMP_RET_LOG`) and inspect `dmesg | grep -i seccomp` with `vxsandbox diff-audit` in case Ubuntu 26.04 glibc or KVM `ioctl`/virtio-vmm paths invoke any extra benign syscall on x86_64 not yet in `virtax-vmm-lifecycle.toml`.
-   - Confirm `virtax-worker` `SO_PEERCRED` + `SIGTERM` shutdown works cleanly with `vxsandbox-virtax-vmm` wrapper (note: `namespaces.pid = false` by default in `lifecycle`, so `vxsandbox` `execv`s directly into `virtax-vmm` with identical PID).
-   - Pull `results/gcp-run-summary.{json,md}` and `results/escape-*.{json,md}` back into the repo and immediately delete the GCP VM (zero leftover resources!).
+## PR #2 Changes & Readiness for GCP Run #2
+1. **Bug #1 Fixed (`crates/vxsandbox-core/src/{landlock,sandbox,policy}.rs`)**:
+   - Split Landlock into `PreparedLandlock::prepare()` (before `drop_capabilities()`) and `PreparedLandlock::restrict_self()` (after `PR_SET_NO_NEW_PRIVS = 1`).
+   - Pre-open target executable with `O_PATH | O_CLOEXEC` before `drop_capabilities()` and fall back to `execveat(AT_EMPTY_PATH)` if `execv()` hits `EACCES` on a `0750` non-root parent directory.
+   - Verified with Linux unit/integration tests + privileged Docker `7.0.14-linuxkit` `0750`-dir regression test + `/proc/self/status` `NoNewPrivs: 1`, `Seccomp: 2`, `CapEff: 0000000000000000`.
+2. **Bug #2 Fixed (`crates/vxsandbox-cli/src/main.rs`, `scripts/gcp-verify.sh`)**:
+   - `vxsandbox wrap-virtax-worker` now emits `[vxsandbox-wrapper]` journald stderr tags, optional `/run/virtax/vmm/vxsandbox-wrapper.log` invocation logging, and `KillMode=process` operator comments.
+   - `scripts/gcp-verify.sh` explicitly recycles stale spare `virtax-vmm` PIDs on mode switchover, hard-asserts `/proc/<vmm_pid>/status` (`NoNewPrivs: 1`, `Seccomp: 2`, bounded `CapEff`) on both boot and post-wake restored VMMs (failing loudly if `Seccomp != 2`), saves `results/vmm-proc-status-{unhardened,audit,lifecycle}.txt`, and automatically runs `vxsandbox diff-audit` -> `results/audit-diff.json`.
+3. **Bug #3 Fixed (`scripts/gcp-verify.sh`)**:
+   - Fixed all `vx 0.1.19` CLI invocations (`VIRTAX_API` bare host/IP, `vx disk from-image` + `vx disk wait`, `vx network create --name`, `vx machine create <disk_id> --cpus 1 --memory 512M --most-cpus 2 --most-memory 1G --net eth0=<net_id> --command /bin/sleep --command 600 --wait --json`, `vx machine capture --name`, `vx machine stop --force --wait`, `vx machine/point/disk/network remove`), plus monotonic clock for `boot_ms`.
+   - Passes `bash -n` and `shellcheck` with 0 warnings.

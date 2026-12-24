@@ -1,0 +1,24 @@
+{
+  "os": "linux",
+  "arch": "x86_64",
+  "profile": "lifecycle",
+  "command": [
+    "/bin/true"
+  ],
+  "unhardened": {
+    "runs": 25,
+    "median_us": 564,
+    "p95_us": 672,
+    "max_us": 678,
+    "min_us": 510
+  },
+  "hardened": {
+    "runs": 25,
+    "median_us": 2198,
+    "p95_us": 2411,
+    "max_us": 2508,
+    "min_us": 2058
+  },
+  "overhead_median_us": 1634,
+  "note": null
+}

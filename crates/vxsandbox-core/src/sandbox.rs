@@ -34,6 +34,15 @@ pub struct EnforcementReport {
 /// [`EnforcementReport`]. Useful for in-process self-sandboxing (RFC Hook 3) or right before `execve`.
 #[cfg(target_os = "linux")]
 pub fn apply_current_process(policy: &SandboxPolicy) -> Result<EnforcementReport> {
+    let (report, _exec_fd) = apply_current_process_inner(policy, None)?;
+    Ok(report)
+}
+
+#[cfg(target_os = "linux")]
+fn apply_current_process_inner(
+    policy: &SandboxPolicy,
+    preopen_exec_path: Option<&std::ffi::CStr>,
+) -> Result<(EnforcementReport, Option<linux_impl::OwnedExecFd>)> {
     let arch = TargetArch::host_default();
     policy.validate(arch)?;
 
@@ -58,11 +67,22 @@ pub fn apply_current_process(policy: &SandboxPolicy) -> Result<EnforcementReport
     let (namespaces_applied, namespaces_skipped) =
         linux_impl::apply_namespaces(&policy.namespaces)?;
 
+    // Layer 3 (Phase A — Prepare): Create Landlock ruleset and open all O_PATH descriptors
+    // BEFORE dropping capabilities so targets under restricted (`0750`) parent directories
+    // succeed while CAP_DAC_OVERRIDE / CAP_DAC_READ_SEARCH are still held.
+    let prepared_landlock = crate::landlock::PreparedLandlock::prepare(&policy.landlock)?;
+
+    // Also pre-open target executable with O_PATH | O_CLOEXEC before dropping capabilities so
+    // `exec_sandboxed()` can fall back to `execveat(AT_EMPTY_PATH)` if `execv()` hits EACCES
+    // traversing a `0750` parent directory after CAP_DAC_OVERRIDE is dropped.
+    let exec_fd = preopen_exec_path.and_then(linux_impl::open_exec_opath);
+
     // Layer 2: Drop capabilities, set PR_SET_DUMPABLE=0 and PR_SET_NO_NEW_PRIVS=1.
     linux_impl::drop_capabilities(&policy.capabilities)?;
 
-    // Layer 3: Landlock LSM (ABI v1–v6 graceful degradation).
-    let landlock = crate::landlock::apply(&policy.landlock)?;
+    // Layer 3 (Phase B — Enforce): Lock Landlock ruleset onto self (requires NO_NEW_PRIVS=1)
+    // and close ruleset_fd immediately.
+    let landlock = prepared_landlock.restrict_self()?;
 
     // Layer 4: Native seccomp-bpf filter (installed last so setup syscalls are unrestricted).
     let (seccomp_applied, seccomp_instructions) = if let Some(ref prog) = bpf_prog {
@@ -72,20 +92,23 @@ pub fn apply_current_process(policy: &SandboxPolicy) -> Result<EnforcementReport
         (false, 0)
     };
 
-    Ok(EnforcementReport {
-        profile: policy.profile.to_string(),
-        arch,
-        fds_closed,
-        rlimits_applied: true,
-        namespaces_applied,
-        namespaces_skipped,
-        capabilities_dropped: true,
-        no_new_privs: policy.capabilities.no_new_privs,
-        non_dumpable: policy.capabilities.non_dumpable,
-        landlock,
-        seccomp_applied,
-        seccomp_instructions,
-    })
+    Ok((
+        EnforcementReport {
+            profile: policy.profile.to_string(),
+            arch,
+            fds_closed,
+            rlimits_applied: true,
+            namespaces_applied,
+            namespaces_skipped,
+            capabilities_dropped: true,
+            no_new_privs: policy.capabilities.no_new_privs,
+            non_dumpable: policy.capabilities.non_dumpable,
+            landlock,
+            seccomp_applied,
+            seccomp_instructions,
+        },
+        exec_fd,
+    ))
 }
 
 #[cfg(not(target_os = "linux"))]
@@ -153,8 +176,6 @@ pub fn exec_sandboxed(policy: &SandboxPolicy, program: &PathBuf, args: &[OsStrin
         }
     }
 
-    let _report = apply_current_process(&effective)?;
-
     let c_prog = CString::new(program.as_os_str().as_bytes())
         .map_err(|_| SandboxError::InvalidPolicy("interior NUL in program path".into()))?;
     let mut c_args: Vec<CString> = Vec::with_capacity(args.len() + 1);
@@ -168,11 +189,25 @@ pub fn exec_sandboxed(policy: &SandboxPolicy, program: &PathBuf, args: &[OsStrin
     let mut ptrs: Vec<*const libc::c_char> = c_args.iter().map(|s| s.as_ptr()).collect();
     ptrs.push(std::ptr::null());
 
+    let (_report, exec_fd) = apply_current_process_inner(&effective, Some(&c_prog))?;
+
     // SAFETY: c_prog and ptrs are valid NUL-terminated C strings.
     unsafe {
         libc::execv(c_prog.as_ptr(), ptrs.as_ptr());
     }
-    Err(SandboxError::Io(std::io::Error::last_os_error()))
+    let execv_err = std::io::Error::last_os_error();
+
+    // If `execv` failed with EACCES because a parent directory is `0750` (owned by a non-root
+    // user and no longer traversable after CAP_DAC_OVERRIDE/CAP_DAC_READ_SEARCH were dropped),
+    // fall back to `execveat(exec_fd, "", argv, environ, AT_EMPTY_PATH)` using the O_PATH|O_CLOEXEC
+    // descriptor opened before capability drop. The kernel atomically closes `exec_fd` on exec.
+    if execv_err.raw_os_error() == Some(libc::EACCES) {
+        if let Some(ref fd) = exec_fd {
+            linux_impl::execveat_empty_path(fd, &ptrs);
+            return Err(SandboxError::Io(std::io::Error::last_os_error()));
+        }
+    }
+    Err(SandboxError::Io(execv_err))
 }
 
 #[cfg(not(target_os = "linux"))]
@@ -193,6 +228,16 @@ mod linux_impl {
     use crate::policy::{CapabilityConfig, NamespaceConfig, ResourceLimits};
 
     const SYS_CLOSE_RANGE: libc::c_long = 436;
+    const SYS_EXECVEAT: libc::c_long = {
+        #[cfg(target_arch = "aarch64")]
+        {
+            281
+        }
+        #[cfg(not(target_arch = "aarch64"))]
+        {
+            322
+        }
+    };
     const SYS_SECCOMP: libc::c_long = {
         #[cfg(target_arch = "aarch64")]
         {
@@ -494,5 +539,160 @@ mod linux_impl {
             return Err(SandboxError::Seccomp(std::io::Error::last_os_error()));
         }
         Ok(())
+    }
+
+    /// RAII wrapper for a pre-opened `O_PATH | O_CLOEXEC` target executable descriptor.
+    pub struct OwnedExecFd(libc::c_int);
+
+    impl Drop for OwnedExecFd {
+        fn drop(&mut self) {
+            unsafe {
+                libc::close(self.0);
+            }
+        }
+    }
+
+    pub fn open_exec_opath(path: &std::ffi::CStr) -> Option<OwnedExecFd> {
+        let fd = unsafe { libc::open(path.as_ptr(), libc::O_PATH | libc::O_CLOEXEC) };
+        if fd >= 0 {
+            Some(OwnedExecFd(fd))
+        } else {
+            None
+        }
+    }
+
+    pub fn execveat_empty_path(fd: &OwnedExecFd, argv: &[*const libc::c_char]) {
+        extern "C" {
+            static environ: *const *const libc::c_char;
+        }
+        let empty = c"";
+        // SAFETY: `fd.0` is a valid O_PATH|O_CLOEXEC descriptor, `argv` is NULL-terminated,
+        // and `environ` is the standard C environment pointer.
+        unsafe {
+            libc::syscall(
+                SYS_EXECVEAT,
+                fd.0,
+                empty.as_ptr(),
+                argv.as_ptr(),
+                environ,
+                libc::AT_EMPTY_PATH,
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn exec_sandboxed_runs_target_binary_in_0750_dir_and_enforces_seccomp() {
+        use std::ffi::OsString;
+        use std::os::unix::fs::PermissionsExt;
+        use std::time::{SystemTime, UNIX_EPOCH};
+
+        use crate::policy::{ProfileMode, SandboxPolicy};
+        use crate::sandbox::exec_sandboxed;
+
+        let ts = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let dir = std::env::temp_dir().join(format!("vxsb-0750-test-{}-{ts}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("create 0750 test dir");
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o750))
+            .expect("chmod 0750 test dir");
+
+        // Copy /bin/true into the 0750 directory with 0755 permissions (matching typical
+        // `/home/<user>/.../target/release/<bin>` layout on Ubuntu).
+        let bin_src = if std::path::Path::new("/bin/true").exists() {
+            "/bin/true"
+        } else {
+            "/usr/bin/true"
+        };
+        let target_bin = dir.join("probe-true");
+        std::fs::copy(bin_src, &target_bin).expect("copy true binary");
+        std::fs::set_permissions(&target_bin, std::fs::Permissions::from_mode(0o755))
+            .expect("chmod 0755 binary");
+
+        // When running as root (e.g., sudo on GCP or privileged Docker), chown the 0750 parent
+        // dir to uid/gid 65534 (nobody) so root WITHOUT CAP_DAC_OVERRIDE / CAP_DAC_READ_SEARCH
+        // genuinely hits EACCES unless Landlock O_PATH & exec_fd happen BEFORE drop_capabilities().
+        if unsafe { libc::geteuid() } == 0 {
+            let c_dir = std::ffi::CString::new(dir.to_string_lossy().as_bytes()).unwrap();
+            let _ = unsafe { libc::chown(c_dir.as_ptr(), 65534, 65534) };
+        }
+
+        // Run inside a forked child so we don't permanently sandbox the cargo test runner.
+        let pid = unsafe { libc::fork() };
+        assert!(pid >= 0, "fork failed");
+        if pid == 0 {
+            let policy = SandboxPolicy::virtax_preset(ProfileMode::Strict);
+            let res = exec_sandboxed(&policy, &target_bin, &[] as &[OsString]);
+            // Only reached if exec_sandboxed failed.
+            eprintln!("exec_sandboxed in 0750 dir failed: {res:?}");
+            unsafe { libc::_exit(42) };
+        }
+
+        let mut status: libc::c_int = 0;
+        let w = unsafe { libc::waitpid(pid, &raw mut status, 0) };
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(w, pid, "waitpid failed");
+        assert!(
+            libc::WIFEXITED(status) && libc::WEXITSTATUS(status) == 0,
+            "expected sandboxed binary in 0750 dir to exit 0, got raw status={status}"
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn apply_current_process_sets_seccomp_2_no_new_privs_and_zero_caps() {
+        use crate::policy::{ProfileMode, SandboxPolicy};
+        use crate::sandbox::apply_current_process;
+
+        let pid = unsafe { libc::fork() };
+        assert!(pid >= 0, "fork failed");
+        if pid == 0 {
+            let policy = SandboxPolicy::virtax_preset(ProfileMode::Strict);
+            let report = match apply_current_process(&policy) {
+                Ok(r) => r,
+                Err(e) => {
+                    eprintln!("apply_current_process failed: {e}");
+                    unsafe { libc::_exit(41) };
+                }
+            };
+            if !report.seccomp_applied {
+                unsafe { libc::_exit(42) };
+            }
+            let status_txt = match std::fs::read_to_string("/proc/self/status") {
+                Ok(s) => s,
+                Err(e) => {
+                    eprintln!("read /proc/self/status failed: {e}");
+                    unsafe { libc::_exit(43) };
+                }
+            };
+            let has_nnp = status_txt
+                .lines()
+                .any(|l| l.starts_with("NoNewPrivs:") && l.ends_with('1'));
+            let has_seccomp = status_txt
+                .lines()
+                .any(|l| l.starts_with("Seccomp:") && l.trim().ends_with('2'));
+            let has_zero_caps = status_txt
+                .lines()
+                .any(|l| l.starts_with("CapEff:") && l.trim().ends_with("0000000000000000"));
+            if !has_nnp || !has_seccomp || !has_zero_caps {
+                eprintln!(
+                    "unexpected /proc/self/status: nnp={has_nnp} seccomp={has_seccomp} zero_caps={has_zero_caps}\n{status_txt}"
+                );
+                unsafe { libc::_exit(44) };
+            }
+            unsafe { libc::_exit(0) };
+        }
+
+        let mut status: libc::c_int = 0;
+        let w = unsafe { libc::waitpid(pid, &raw mut status, 0) };
+        assert_eq!(w, pid, "waitpid failed");
+        assert!(
+            libc::WIFEXITED(status) && libc::WEXITSTATUS(status) == 0,
+            "expected sandboxed child to assert NoNewPrivs=1, Seccomp=2, CapEff=0, got raw status={status}"
+        );
     }
 }

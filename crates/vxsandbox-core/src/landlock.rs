@@ -261,214 +261,269 @@ const RULE_PATH_BENEATH: u32 = 1;
 #[cfg(target_os = "linux")]
 const RULE_NET_PORT: u32 = 2;
 
+/// A prepared Landlock ruleset whose `O_PATH` descriptors have already been opened and attached.
+///
+/// Splitting preparation (`prepare`) from enforcement (`restrict_self`) allows callers to open
+/// `O_PATH` rules while still holding initial filesystem traversal capabilities (e.g., when
+/// `sudo vxsandbox` executes a binary under a `0750` non-root home directory), then drop
+/// capabilities and set `PR_SET_NO_NEW_PRIVS = 1`, and finally call `restrict_self()`.
+#[cfg(target_os = "linux")]
+pub struct PreparedLandlock {
+    ruleset_fd: Option<libc::c_int>,
+    kernel_abi: u32,
+    rules_added: usize,
+    rules_skipped_missing: usize,
+    tcp_blocked: bool,
+    scope_enforced: bool,
+}
+
+#[cfg(target_os = "linux")]
+impl Drop for PreparedLandlock {
+    fn drop(&mut self) {
+        if let Some(fd) = self.ruleset_fd.take() {
+            unsafe {
+                libc::close(fd);
+            }
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl PreparedLandlock {
+    /// Creates the Landlock ruleset and opens all configured `O_PATH` descriptors BEFORE
+    /// capability drop. Does NOT restrict the process yet; call [`Self::restrict_self`] after
+    /// dropping capabilities and setting `PR_SET_NO_NEW_PRIVS = 1`.
+    pub fn prepare(config: &LandlockConfig) -> Result<Self> {
+        use std::ffi::CString;
+        use std::os::unix::ffi::OsStrExt;
+
+        use crate::error::SandboxError;
+
+        if !config.enabled {
+            return Ok(Self {
+                ruleset_fd: None,
+                kernel_abi: detect_kernel_abi(),
+                rules_added: 0,
+                rules_skipped_missing: 0,
+                tcp_blocked: false,
+                scope_enforced: false,
+            });
+        }
+
+        let abi = detect_kernel_abi();
+        if abi == 0 {
+            if config.require_kernel_support {
+                return Err(SandboxError::Landlock(
+                    "kernel does not support Landlock LSM (required by policy)".into(),
+                ));
+            }
+            return Ok(Self {
+                ruleset_fd: None,
+                kernel_abi: 0,
+                rules_added: 0,
+                rules_skipped_missing: 0,
+                tcp_blocked: false,
+                scope_enforced: false,
+            });
+        }
+
+        let plan = LandlockPlan::build(config, abi);
+
+        // Kernel ruleset_attr struct grows with ABI:
+        // ABI 1-3: 8 bytes (handled_access_fs)
+        // ABI 4-5: 16 bytes (+ handled_access_net)
+        // ABI 6+:  24 bytes (+ scoped)
+        let attr = RulesetAttr {
+            handled_access_fs: plan.handled_fs,
+            handled_access_net: plan.handled_net,
+            scoped: plan.scoped,
+        };
+        let attr_size = if abi >= 6 {
+            24usize
+        } else if abi >= 4 {
+            16usize
+        } else {
+            8usize
+        };
+
+        // SAFETY: `attr` is initialized and `attr_size` matches the running kernel's ABI struct size.
+        let ruleset_fd = unsafe {
+            libc::syscall(
+                linux_sys::SYS_LANDLOCK_CREATE_RULESET,
+                &raw const attr,
+                attr_size,
+                0u32,
+            )
+        };
+        if ruleset_fd < 0 {
+            return Err(SandboxError::Landlock(format!(
+                "landlock_create_ruleset(abi={abi}) failed: {}",
+                std::io::Error::last_os_error()
+            )));
+        }
+        let mut prepared = Self {
+            ruleset_fd: Some(ruleset_fd as libc::c_int),
+            kernel_abi: abi,
+            rules_added: 0,
+            rules_skipped_missing: 0,
+            tcp_blocked: plan.handled_net != 0 && plan.allowed_tcp_connect_ports.is_empty(),
+            scope_enforced: plan.scoped != 0,
+        };
+        let fd = ruleset_fd as libc::c_int;
+
+        for rule in &plan.path_rules {
+            let Ok(c_path) = CString::new(rule.path.as_os_str().as_bytes()) else {
+                return Err(SandboxError::Landlock(format!(
+                    "interior NUL in path {}",
+                    rule.path.display()
+                )));
+            };
+
+            // Open with O_PATH | O_CLOEXEC so we don't require read/write permissions on sockets/devices.
+            let parent_fd = unsafe { libc::open(c_path.as_ptr(), libc::O_PATH | libc::O_CLOEXEC) };
+            if parent_fd < 0 {
+                let err = std::io::Error::last_os_error();
+                if rule.optional && err.raw_os_error() == Some(libc::ENOENT) {
+                    prepared.rules_skipped_missing += 1;
+                    continue;
+                }
+                return Err(SandboxError::Landlock(format!(
+                    "open O_PATH `{}` failed: {err}",
+                    rule.path.display()
+                )));
+            }
+
+            // Determine if target inode is a directory; non-directories must drop directory-only bits.
+            let mut st: libc::stat = unsafe { std::mem::zeroed() };
+            let is_dir = unsafe { libc::fstat(parent_fd, &raw mut st) == 0 }
+                && (st.st_mode & libc::S_IFMT) == libc::S_IFDIR;
+            let allowed_access = if is_dir {
+                rule.access_mask
+            } else {
+                rule.access_mask & FILE_VALID_FS_MASK
+            };
+
+            if allowed_access == 0 {
+                unsafe { libc::close(parent_fd) };
+                continue;
+            }
+
+            let path_attr = PathBeneathAttr {
+                allowed_access,
+                parent_fd,
+            };
+            let rc = unsafe {
+                libc::syscall(
+                    linux_sys::SYS_LANDLOCK_ADD_RULE,
+                    fd,
+                    RULE_PATH_BENEATH,
+                    &raw const path_attr,
+                    0u32,
+                )
+            };
+            unsafe { libc::close(parent_fd) };
+            if rc < 0 {
+                let err = std::io::Error::last_os_error();
+                return Err(SandboxError::Landlock(format!(
+                    "landlock_add_rule(`{}`) failed: {err}",
+                    rule.path.display()
+                )));
+            }
+            prepared.rules_added += 1;
+        }
+
+        // Add explicit TCP port allow rules on ABI v4+ (if any; default empty -> 100% TCP denied).
+        if plan.handled_net != 0 {
+            for &port in &plan.allowed_tcp_connect_ports {
+                let net_attr = NetPortAttr {
+                    allowed_access: ACCESS_NET_CONNECT_TCP,
+                    port: u64::from(port),
+                };
+                let rc = unsafe {
+                    libc::syscall(
+                        linux_sys::SYS_LANDLOCK_ADD_RULE,
+                        fd,
+                        RULE_NET_PORT,
+                        &raw const net_attr,
+                        0u32,
+                    )
+                };
+                if rc < 0 {
+                    let err = std::io::Error::last_os_error();
+                    return Err(SandboxError::Landlock(format!(
+                        "landlock_add_rule(tcp connect port {port}) failed: {err}"
+                    )));
+                }
+                prepared.rules_added += 1;
+            }
+            for &port in &plan.allowed_tcp_bind_ports {
+                let net_attr = NetPortAttr {
+                    allowed_access: ACCESS_NET_BIND_TCP,
+                    port: u64::from(port),
+                };
+                let rc = unsafe {
+                    libc::syscall(
+                        linux_sys::SYS_LANDLOCK_ADD_RULE,
+                        fd,
+                        RULE_NET_PORT,
+                        &raw const net_attr,
+                        0u32,
+                    )
+                };
+                if rc < 0 {
+                    let err = std::io::Error::last_os_error();
+                    return Err(SandboxError::Landlock(format!(
+                        "landlock_add_rule(tcp bind port {port}) failed: {err}"
+                    )));
+                }
+                prepared.rules_added += 1;
+            }
+        }
+
+        Ok(prepared)
+    }
+
+    /// Enforces the prepared Landlock ruleset on the current thread/process and closes its FD.
+    /// Caller MUST have already set `PR_SET_NO_NEW_PRIVS = 1`.
+    pub fn restrict_self(mut self) -> Result<LandlockReport> {
+        use crate::error::SandboxError;
+
+        let Some(fd) = self.ruleset_fd.take() else {
+            return Ok(LandlockReport {
+                applied: false,
+                kernel_abi: self.kernel_abi,
+                rules_added: 0,
+                rules_skipped_missing: 0,
+                tcp_blocked: false,
+                scope_enforced: false,
+            });
+        };
+
+        let rc = unsafe { libc::syscall(linux_sys::SYS_LANDLOCK_RESTRICT_SELF, fd, 0u32) };
+        unsafe { libc::close(fd) };
+        if rc < 0 {
+            return Err(SandboxError::Landlock(format!(
+                "landlock_restrict_self failed: {}",
+                std::io::Error::last_os_error()
+            )));
+        }
+
+        Ok(LandlockReport {
+            applied: true,
+            kernel_abi: self.kernel_abi,
+            rules_added: self.rules_added,
+            rules_skipped_missing: self.rules_skipped_missing,
+            tcp_blocked: self.tcp_blocked,
+            scope_enforced: self.scope_enforced,
+        })
+    }
+}
+
 /// Applies Landlock confinement to the current thread/process (Linux only).
 /// Caller MUST have already set `PR_SET_NO_NEW_PRIVS = 1`.
 #[cfg(target_os = "linux")]
 pub fn apply(config: &LandlockConfig) -> Result<LandlockReport> {
-    use std::ffi::CString;
-    use std::os::unix::ffi::OsStrExt;
-
-    use crate::error::SandboxError;
-
-    if !config.enabled {
-        return Ok(LandlockReport {
-            applied: false,
-            kernel_abi: detect_kernel_abi(),
-            rules_added: 0,
-            rules_skipped_missing: 0,
-            tcp_blocked: false,
-            scope_enforced: false,
-        });
-    }
-
-    let abi = detect_kernel_abi();
-    if abi == 0 {
-        if config.require_kernel_support {
-            return Err(SandboxError::Landlock(
-                "kernel does not support Landlock LSM (required by policy)".into(),
-            ));
-        }
-        return Ok(LandlockReport {
-            applied: false,
-            kernel_abi: 0,
-            rules_added: 0,
-            rules_skipped_missing: 0,
-            tcp_blocked: false,
-            scope_enforced: false,
-        });
-    }
-
-    let plan = LandlockPlan::build(config, abi);
-
-    // Kernel ruleset_attr struct grows with ABI:
-    // ABI 1-3: 8 bytes (handled_access_fs)
-    // ABI 4-5: 16 bytes (+ handled_access_net)
-    // ABI 6+:  24 bytes (+ scoped)
-    let attr = RulesetAttr {
-        handled_access_fs: plan.handled_fs,
-        handled_access_net: plan.handled_net,
-        scoped: plan.scoped,
-    };
-    let attr_size = if abi >= 6 {
-        24usize
-    } else if abi >= 4 {
-        16usize
-    } else {
-        8usize
-    };
-
-    // SAFETY: `attr` is initialized and `attr_size` matches the running kernel's ABI struct size.
-    let ruleset_fd = unsafe {
-        libc::syscall(
-            linux_sys::SYS_LANDLOCK_CREATE_RULESET,
-            &raw const attr,
-            attr_size,
-            0u32,
-        )
-    };
-    if ruleset_fd < 0 {
-        return Err(SandboxError::Landlock(format!(
-            "landlock_create_ruleset(abi={abi}) failed: {}",
-            std::io::Error::last_os_error()
-        )));
-    }
-    let ruleset_fd = ruleset_fd as libc::c_int;
-
-    let mut rules_added = 0usize;
-    let mut rules_skipped_missing = 0usize;
-
-    for rule in &plan.path_rules {
-        let Ok(c_path) = CString::new(rule.path.as_os_str().as_bytes()) else {
-            unsafe { libc::close(ruleset_fd) };
-            return Err(SandboxError::Landlock(format!(
-                "interior NUL in path {}",
-                rule.path.display()
-            )));
-        };
-
-        // Open with O_PATH | O_CLOEXEC so we don't require read/write permissions on sockets/devices.
-        let parent_fd = unsafe { libc::open(c_path.as_ptr(), libc::O_PATH | libc::O_CLOEXEC) };
-        if parent_fd < 0 {
-            let err = std::io::Error::last_os_error();
-            if rule.optional && err.raw_os_error() == Some(libc::ENOENT) {
-                rules_skipped_missing += 1;
-                continue;
-            }
-            unsafe { libc::close(ruleset_fd) };
-            return Err(SandboxError::Landlock(format!(
-                "open O_PATH `{}` failed: {err}",
-                rule.path.display()
-            )));
-        }
-
-        // Determine if target inode is a directory; non-directories must drop directory-only bits.
-        let mut st: libc::stat = unsafe { std::mem::zeroed() };
-        let is_dir = unsafe { libc::fstat(parent_fd, &raw mut st) == 0 }
-            && (st.st_mode & libc::S_IFMT) == libc::S_IFDIR;
-        let allowed_access = if is_dir {
-            rule.access_mask
-        } else {
-            rule.access_mask & FILE_VALID_FS_MASK
-        };
-
-        if allowed_access == 0 {
-            unsafe { libc::close(parent_fd) };
-            continue;
-        }
-
-        let path_attr = PathBeneathAttr {
-            allowed_access,
-            parent_fd,
-        };
-        let rc = unsafe {
-            libc::syscall(
-                linux_sys::SYS_LANDLOCK_ADD_RULE,
-                ruleset_fd,
-                RULE_PATH_BENEATH,
-                &raw const path_attr,
-                0u32,
-            )
-        };
-        unsafe { libc::close(parent_fd) };
-        if rc < 0 {
-            let err = std::io::Error::last_os_error();
-            unsafe { libc::close(ruleset_fd) };
-            return Err(SandboxError::Landlock(format!(
-                "landlock_add_rule(`{}`) failed: {err}",
-                rule.path.display()
-            )));
-        }
-        rules_added += 1;
-    }
-
-    // Add explicit TCP port allow rules on ABI v4+ (if any; default empty -> 100% TCP denied).
-    if plan.handled_net != 0 {
-        for &port in &plan.allowed_tcp_connect_ports {
-            let net_attr = NetPortAttr {
-                allowed_access: ACCESS_NET_CONNECT_TCP,
-                port: u64::from(port),
-            };
-            let rc = unsafe {
-                libc::syscall(
-                    linux_sys::SYS_LANDLOCK_ADD_RULE,
-                    ruleset_fd,
-                    RULE_NET_PORT,
-                    &raw const net_attr,
-                    0u32,
-                )
-            };
-            if rc < 0 {
-                let err = std::io::Error::last_os_error();
-                unsafe { libc::close(ruleset_fd) };
-                return Err(SandboxError::Landlock(format!(
-                    "landlock_add_rule(tcp connect port {port}) failed: {err}"
-                )));
-            }
-            rules_added += 1;
-        }
-        for &port in &plan.allowed_tcp_bind_ports {
-            let net_attr = NetPortAttr {
-                allowed_access: ACCESS_NET_BIND_TCP,
-                port: u64::from(port),
-            };
-            let rc = unsafe {
-                libc::syscall(
-                    linux_sys::SYS_LANDLOCK_ADD_RULE,
-                    ruleset_fd,
-                    RULE_NET_PORT,
-                    &raw const net_attr,
-                    0u32,
-                )
-            };
-            if rc < 0 {
-                let err = std::io::Error::last_os_error();
-                unsafe { libc::close(ruleset_fd) };
-                return Err(SandboxError::Landlock(format!(
-                    "landlock_add_rule(tcp bind port {port}) failed: {err}"
-                )));
-            }
-            rules_added += 1;
-        }
-    }
-
-    // Enforce ruleset on self.
-    let rc = unsafe { libc::syscall(linux_sys::SYS_LANDLOCK_RESTRICT_SELF, ruleset_fd, 0u32) };
-    unsafe { libc::close(ruleset_fd) };
-    if rc < 0 {
-        return Err(SandboxError::Landlock(format!(
-            "landlock_restrict_self failed: {}",
-            std::io::Error::last_os_error()
-        )));
-    }
-
-    Ok(LandlockReport {
-        applied: true,
-        kernel_abi: abi,
-        rules_added,
-        rules_skipped_missing,
-        tcp_blocked: plan.handled_net != 0 && plan.allowed_tcp_connect_ports.is_empty(),
-        scope_enforced: plan.scoped != 0,
-    })
+    PreparedLandlock::prepare(config)?.restrict_self()
 }
 
 #[cfg(not(target_os = "linux"))]

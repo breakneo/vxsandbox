@@ -576,4 +576,35 @@ mod tests {
             SECCOMP_RET_LOG
         );
     }
+
+    #[test]
+    fn allow_initial_exec_gates_execve_and_execveat_for_0750_fallback() {
+        for arch in [TargetArch::X86_64, TargetArch::Aarch64] {
+            let mut launcher = SandboxPolicy::virtax_preset(ProfileMode::Strict);
+            launcher.seccomp.allow_initial_exec = true;
+            let launcher_prog = BpfProgram::compile(&launcher, arch).unwrap();
+
+            let mut post_exec = launcher.clone();
+            post_exec.seccomp.allow_initial_exec = false;
+            let post_prog = BpfProgram::compile(&post_exec, arch).unwrap();
+
+            for name in ["execve", "execveat"] {
+                let nr = syscall_number(arch, name).unwrap();
+                assert_eq!(
+                    launcher_prog
+                        .evaluate(&SeccompData::new(arch, nr, [0; 6]))
+                        .unwrap(),
+                    SECCOMP_RET_ALLOW,
+                    "{name} must be allowed when allow_initial_exec=true ({arch})"
+                );
+                assert_eq!(
+                    post_prog
+                        .evaluate(&SeccompData::new(arch, nr, [0; 6]))
+                        .unwrap(),
+                    SECCOMP_RET_ERRNO_EPERM,
+                    "{name} must be blocked when allow_initial_exec=false ({arch})"
+                );
+            }
+        }
+    }
 }
