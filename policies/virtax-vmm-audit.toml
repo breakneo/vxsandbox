@@ -1,0 +1,134 @@
+# vxsandbox policy: virtax-vmm AUDIT profile
+# Uses SECCOMP_RET_LOG to profile real virtax-vmm workloads and detect syscall drift via `vxsandbox diff-audit`
+
+version = 1
+name = "virtax-vmm-audit"
+profile = "audit"
+
+[namespaces]
+uts = true
+ipc = true
+mount = true
+pid = false
+user = false
+net = false
+best_effort = true
+
+[capabilities]
+no_new_privs = true
+non_dumpable = true
+keep_caps = ["CAP_NET_ADMIN"]
+
+[landlock]
+enabled = true
+require_kernel_support = false
+deny_all_tcp = true
+allowed_tcp_connect_ports = []
+allowed_tcp_bind_ports = []
+scope_abstract_unix_and_signals = true
+
+[[landlock.paths]]
+path = "/dev/kvm"
+access = "device_ioctl"
+optional = true
+
+[[landlock.paths]]
+path = "/dev/virtax-memory"
+access = "device_ioctl"
+optional = true
+
+[[landlock.paths]]
+path = "/dev/net/tun"
+access = "device_ioctl"
+optional = true
+
+[[landlock.paths]]
+path = "/dev/null"
+access = "device_ioctl"
+optional = false
+
+[[landlock.paths]]
+path = "/dev/zero"
+access = "read_only"
+optional = false
+
+[[landlock.paths]]
+path = "/dev/urandom"
+access = "read_only"
+optional = false
+
+[[landlock.paths]]
+path = "/sys/module/virtax_host/parameters/abi"
+access = "read_only"
+optional = true
+
+[[landlock.paths]]
+path = "/run/virtax/vmm"
+access = "read_write"
+optional = true
+
+[[landlock.paths]]
+path = "/run/virtax/storage/blocks.sock"
+access = "read_write"
+optional = true
+
+[[landlock.paths]]
+path = "/run/virtax/storage/vhost"
+access = "read_write"
+optional = true
+
+[[landlock.paths]]
+path = "/run/virtax/assets"
+access = "read_write"
+optional = true
+
+[[landlock.paths]]
+path = "/usr/share/virtax/guest"
+access = "read_only"
+optional = true
+
+[[landlock.paths]]
+path = "/usr/local/bin/virtax-vmm"
+access = "read_execute"
+optional = true
+
+[[landlock.paths]]
+path = "/lib"
+access = "read_execute"
+optional = true
+
+[[landlock.paths]]
+path = "/lib64"
+access = "read_execute"
+optional = true
+
+[[landlock.paths]]
+path = "/usr/lib"
+access = "read_execute"
+optional = true
+
+[[landlock.paths]]
+path = "/etc/ld.so.cache"
+access = "read_only"
+optional = true
+
+[[landlock.paths]]
+path = "/proc/self"
+access = "read_only"
+optional = true
+
+[seccomp]
+enabled = true
+default_action = "log"
+allow_initial_exec = true
+allow_unix_sockets = true
+allow_inet_dgram_for_tap = true
+extra_allow_syscalls = []
+deny_syscalls = []
+
+[limits]
+core_bytes = 0
+nofile = 4096
+nproc = 256
+close_extra_fds = true
+preserve_fds = []

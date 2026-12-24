@@ -1,0 +1,88 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  linux-x86_64:
+    name: Linux x86_64 (build, lint, tests, live escape probes & benchmark)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+
+      - name: Clippy lints
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Run unit tests
+        run: cargo test --workspace
+
+      - name: Build release binaries
+        run: cargo build --workspace --release
+
+      - name: Kernel preflight check (strict & lifecycle)
+        run: |
+          ./target/release/vxsandbox check --policy policies/virtax-vmm-strict.toml --json
+          ./target/release/vxsandbox check --policy policies/virtax-vmm-lifecycle.toml --json
+
+      - name: Run live adversarial escape-probe comparison (unhardened vs strict)
+        run: |
+          mkdir -p results
+          ./target/release/vxsandbox-probe compare \
+            --vxsandbox ./target/release/vxsandbox \
+            --policy policies/virtax-vmm-strict.toml \
+            --profile strict \
+            --json-out results/ci-escape-strict.json \
+            --md-out results/ci-escape-strict.md
+          python3 -c '
+          import json, sys
+          r = json.load(open("results/ci-escape-strict.json"))
+          print(f"Unhardened blocked: {r[\"unhardened_blocked\"]}/{r[\"total_probes\"]}")
+          print(f"Hardened blocked:   {r[\"hardened_blocked\"]}/{r[\"total_probes\"]}")
+          if r["hardened_blocked"] < r["total_probes"]:
+              print("ERROR: Not all probes were blocked under strict profile!", file=sys.stderr)
+              sys.exit(1)
+          '
+
+      - name: Benchmark jail overhead
+        run: |
+          ./target/release/vxsandbox benchmark \
+            --runs 25 \
+            --profile strict \
+            --policy policies/virtax-vmm-strict.toml \
+            --json -- /bin/true | tee results/ci-benchmark.json
+
+      - name: Upload CI evidence artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux-x86_64-evidence
+          path: results/
+
+  macos-arm64:
+    name: macOS arm64 (offline core build, BPF simulator & unit tests)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Check formatting & clippy
+        run: |
+          cargo fmt --all -- --check
+          cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Run unit tests (BPF VM simulator, Landlock planner, audit diff)
+        run: cargo test --workspace

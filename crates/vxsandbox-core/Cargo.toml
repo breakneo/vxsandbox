@@ -1,0 +1,17 @@
+[package]
+name = "vxsandbox-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Core policy schema, native seccomp-bpf compiler, Landlock ABI v1-v6 ruleset builder, and Linux VMM jailer for Virtax microVMs."
+
+[dependencies]
+libc.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+toml.workspace = true
+
+[lints]
+workspace = true

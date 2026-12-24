@@ -1,0 +1,21 @@
+[package]
+name = "vxsandbox-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Standalone VMM jailer, preflight checker, audit differ, and benchmark CLI for Virtax."
+
+[[bin]]
+name = "vxsandbox"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+clap.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+vxsandbox-core = { path = "../vxsandbox-core" }
+
+[lints]
+workspace = true
