@@ -5,7 +5,7 @@
 - **Team**: NeoStudio (`hi@breakneo.cv`)
 - **License**: Apache-2.0 (standalone; zero PolyForm Core / GPL code copied)
 - **Code**: `https://github.com/breakneo/vxsandbox`
-- **Demo Video**: `[YOUTUBE_UNLISTED_URL]`
+- **Demo Video**: `https://youtu.be/Q7JeIpBXMMQ`
 
 ## Resume / Portfolio Bullets
 

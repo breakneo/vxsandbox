@@ -4,6 +4,8 @@
 
 Built for the **virtax (by boxd) Holiday Hackathon**, directly addressing Roadmap item **03 Safer -> Hardening: "A sandbox around each machine's VMM"** with zero patches to `boxd-sh/virtax`.
 
+**Demo video**: [Watch on YouTube](https://youtu.be/Q7JeIpBXMMQ) (`https://youtu.be/Q7JeIpBXMMQ`)
+
 ---
 
 ## Live GCP Real-Hardware Verification (Run #2 — 2026-12-24)

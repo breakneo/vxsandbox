@@ -5,7 +5,7 @@ Target form: `https://virtax.dev/hackathon/submit/`
 - **Team name**: `NeoStudio`
 - **Your email**: `hi@breakneo.cv`
 - **Code**: `https://github.com/breakneo/vxsandbox`
-- **Video**: `[YOUTUBE_UNLISTED_URL]`
+- **Video**: `https://youtu.be/Q7JeIpBXMMQ`
 - **Demo**: *(optional — leave blank or link to `https://github.com/breakneo/vxsandbox#live-gcp-real-hardware-verification-run-2--2026-12-24`)*
 
 ---
